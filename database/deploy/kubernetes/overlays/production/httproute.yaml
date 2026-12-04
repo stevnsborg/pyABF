@@ -1,0 +1,21 @@
+# Gateway API route from your shared Gateway (TLS terminates there). CHANGE the parentRef and host.
+# Using an Ingress controller instead? See ingress.example.yaml.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: oa-api
+spec:
+  parentRefs:
+    - name: public              # CHANGE: your Gateway
+      namespace: gateway-system # CHANGE: its namespace (also in base/networkpolicy.yaml)
+      sectionName: https
+  hostnames:
+    - api.oa.example.dk         # CHANGE
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - name: oa-api
+          port: 80
+      timeouts:
+        request: 60s

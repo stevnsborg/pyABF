@@ -1,0 +1,18 @@
+# Each replica opens up to 2 × (DB_POOL_SIZE + DB_MAX_OVERFLOW) = 20 database connections.
+# maxReplicas × 20 + 10 (jobs, admin) must stay below PostgreSQL's max_connections.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: oa-api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: oa-api
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}

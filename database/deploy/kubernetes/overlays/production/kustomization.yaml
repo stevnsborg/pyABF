@@ -1,0 +1,19 @@
+# Copy this folder per environment and change the values marked CHANGE.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: oa
+resources:
+  - namespace.yaml
+  - ../../base
+  - httproute.yaml
+images:
+  - name: oa-api
+    newName: registry.example.dk/oa/oa-api   # CHANGE: your registry
+    newTag: "0.2.0"                           # CHANGE: the tag you built (or use digest:)
+configMapGenerator:
+  - name: oa-api-config
+    behavior: merge
+    literals:
+      - S3_BUCKET=oa-documents     # CHANGE if your bucket is named differently
+      - S3_REGION=eu-central-1     # CHANGE: your object store's region
+      - S3_ENDPOINT_URL=https://s3.example.dk   # CHANGE: your S3-compatible endpoint (delete for AWS S3)

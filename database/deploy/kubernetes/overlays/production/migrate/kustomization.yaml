@@ -1,0 +1,10 @@
+# kubectl apply -k overlays/production/migrate   (same image as the API: keep the two tags equal)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: oa
+resources:
+  - ../../../migrate
+images:
+  - name: oa-api
+    newName: registry.example.dk/oa/oa-api   # CHANGE: as in ../kustomization.yaml
+    newTag: "0.2.0"                           # CHANGE: as in ../kustomization.yaml

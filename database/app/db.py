@@ -8,10 +8,16 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql+psycopg://oa_app@local
 # Separate connection for the pii schema. Leave unset to disable the identity endpoints.
 PII_DATABASE_URL = os.environ.get("PII_DATABASE_URL")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+# Connections per process: pool size + overflow, for each engine. With N replicas the database needs
+# N × (size + overflow) × 2 connections at most; see docs/DEPLOYMENT.md.
+POOL = {"pool_pre_ping": True,
+        "pool_size": int(os.environ.get("DB_POOL_SIZE", "5")),
+        "max_overflow": int(os.environ.get("DB_MAX_OVERFLOW", "5"))}
+
+engine = create_engine(DATABASE_URL, **POOL)
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
-pii_engine = create_engine(PII_DATABASE_URL, pool_pre_ping=True) if PII_DATABASE_URL else None
+pii_engine = create_engine(PII_DATABASE_URL, **POOL) if PII_DATABASE_URL else None
 PiiSessionLocal = sessionmaker(pii_engine, expire_on_commit=False) if pii_engine else None
 
 

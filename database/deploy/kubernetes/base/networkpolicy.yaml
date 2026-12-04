@@ -1,0 +1,47 @@
+# Needs a CNI that enforces NetworkPolicy (Calico, Cilium, ...).
+# 1. Nothing may connect to pods in this namespace, except:
+# 2. the gateway/ingress controller may reach the API on port 8000. It is the only way in: while
+#    ACTOR_HEADERS_TRUSTED=1, anyone who can reach the pods directly can claim any role.
+# 3. Pods may only connect out to DNS, PostgreSQL and the object store.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oa-default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oa-api-from-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: oa-api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gateway-system   # the namespace of your gateway/ingress
+      ports:
+        - {protocol: TCP, port: 8000}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: oa-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: oa
+  policyTypes: [Egress]
+  egress:
+    - ports:   # DNS
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - ports:   # PostgreSQL. Narrow with an ipBlock or namespaceSelector for your database.
+        - {protocol: TCP, port: 5432}
+    - ports:   # Object storage (HTTPS). Add the port of an in-cluster store, e.g. 8333 for SeaweedFS.
+        - {protocol: TCP, port: 443}

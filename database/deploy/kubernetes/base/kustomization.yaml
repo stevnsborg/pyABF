@@ -1,0 +1,28 @@
+# The API, its retention job and the network rules. Namespace, image and host name come from an
+# overlay (see overlays/production). Secrets are created separately: docs/DEPLOYMENT.md, step 4.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: oa
+resources:
+  - serviceaccount.yaml
+  - deployment.yaml
+  - service.yaml
+  - pdb.yaml
+  - hpa.yaml
+  - networkpolicy.yaml
+  - cronjob-retention.yaml
+configMapGenerator:
+  # Non-secret settings. A change gets a new name (hash suffix), which rolls the pods.
+  - name: oa-api-config
+    literals:
+      - STORAGE_BACKEND=s3
+      - S3_BUCKET=oa-documents
+      - S3_REGION=eu-central-1
+      - DOCUMENT_MASTER_KEY_ID=k1
+      - MAX_UPLOAD_MB=25
+      - ACCESS_LOG_RETENTION_DAYS=730
+      - DB_POOL_SIZE=5
+      - DB_MAX_OVERFLOW=5
+      - ACTOR_HEADERS_TRUSTED=0

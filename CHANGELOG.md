@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Kubernetes deployment of the database API:
+  - `database/Dockerfile`: non-root, read-only root filesystem, WeasyPrint and fonts included.
+  - Kustomize manifests in `database/deploy/kubernetes/`.
+  - A guide with requirements, steps, checks and operations: `database/docs/DEPLOYMENT.md`.
+- `database/db/migrate.py`: applies the schema, new migrations and roles. It records what it
+  applied, takes an advisory lock, and refuses edited migrations.
+- `GET /health/ready`: returns 503 while the database is unreachable. `/health` stays a liveness
+  check.
+- `DB_POOL_SIZE` and `DB_MAX_OVERFLOW` set the database connection pool per process. The default
+  overflow is now 5 (it was SQLAlchemy's 10).
+- CI job `image`: builds the image, migrates twice, starts it with a read-only root filesystem and
+  renders a PDF.
+
+### Changed
+
+- `database/requirements.txt` holds only runtime dependencies. Test dependencies moved to
+  `database/requirements-dev.txt`.
+
 ## 0.2.0
 
 A refactor after a code audit (see [AUDIT.md](AUDIT.md)). The package is

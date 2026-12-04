@@ -19,6 +19,8 @@ of documents (invoices, sales statements, valuations, reports) with Danish full-
   legal hold, erasure state and Danish full-text search; `document_access_log`;
   `work_order_document`. See [6. Documents](#6-document-storage) and [docs/GDPR.md](docs/GDPR.md).
 - `db/roles.sql` — `oa_app` (the API, no access to personal data) and `oa_pii` (identity store).
+- `db/migrate.py` — applies the schema, new migrations and roles, and records what it applied; safe at every deploy.
+- `Dockerfile`, `deploy/kubernetes/` — the image and Kustomize manifests. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 - `app/` — FastAPI + SQLAlchemy 2. Interactive docs at `/docs`.
 - `tests/` — end-to-end tests against a real PostgreSQL; storage and encryption tests without it.
 - `docs/GDPR.md` — what personal data is where, legal bases, retention, rights, security measures,
@@ -308,7 +310,7 @@ docker compose up -d                       # PostgreSQL 16 on :5432, SeaweedFS S
 psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql \
      -f db/migrations/0002_documents.sql -f db/migrations/0003_vat_and_valuation.sql \
      -f db/migrations/0004_document_storage.sql -f db/roles.sql
-pip install -r requirements.txt
+pip install -r requirements-dev.txt          # requirements.txt alone is what the image installs
 pip install -e "..[docs]"                  # optional: rendering of /generate documents (pyabf)
 cp .env.example .env                       # then set DOCUMENT_MASTER_KEY (command inside)
 set -a; . ./.env; set +a
@@ -324,8 +326,9 @@ curl $H -F association_id=1 -F kind=invoice -F title="Insurance 2026" -F issued_
 curl $H -o copy.pdf http://localhost:8000/documents/1/content
 ```
 
-Upgrading an existing database: apply the migrations it doesn't have yet, in order. All of them
-can be run twice. `0004_document_storage.sql` stops if `oa.document` already has rows, because
+Upgrading an existing database: `python db/migrate.py <owner url>` applies the migrations it doesn't
+have yet, in order, then `roles.sql`, and records them in `oa_meta.applied_migration`. By hand: apply
+them with `psql` in order; all of them can be run twice. `0004_document_storage.sql` stops if `oa.document` already has rows, because
 those pointed at unencrypted files the API cannot check: re-upload them through the API first.
 
 Tests (create and drop a database `oa_test`; skipped when PostgreSQL is not reachable). The
@@ -335,13 +338,16 @@ repository's default `pytest` run only collects `tests/` and `README.md`, so it 
 TEST_ADMIN_URL=postgresql://postgres:postgres@localhost:5432/postgres pytest database/tests   # from the repo root
 ```
 
+Deploying on Kubernetes (image, migration Job, manifests, requirements, checks): see
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## Assumptions and next steps
 
 Assumptions: one currency (DKK); the association's administrator keeps the official books, so this is
 a sub-ledger for tracking, not a full double-entry system; actual expense is counted by invoice date.
 
 Next steps worth considering:
-1. **Migrations:** put `schema.sql` under Alembic as revision 0001.
+1. **Migrations:** `db/migrate.py` tracks applied files; move to Alembic if schema changes become frequent.
 2. **Authentication:** replace the `X-Actor-*` headers with real login; the role rules for
    documents are already in `app/access.py`. See the open items in `docs/GDPR.md`.
 3. **Audit log:** a trigger-based `audit.change_log` for who changed what.

@@ -50,6 +50,40 @@ jobs:
           python-version: "3.13"
       - name: Pango for WeasyPrint
         run: sudo apt-get update && sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0
-      - run: pip install -r database/requirements.txt -e ".[docs]"
+      - run: pip install -r database/requirements-dev.txt -e ".[docs]"
       - run: python -m pytest -q
         working-directory: database
+
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: docker build -f database/Dockerfile -t oa-api:ci .
+      - name: Migrate (twice; the second run must change nothing)
+        run: |
+          for i in 1 2; do
+            docker run --rm --network host --read-only --tmpfs /tmp --cap-drop ALL \
+              -e MIGRATION_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres \
+              -e OA_APP_PASSWORD=ci-app oa-api:ci python db/migrate.py
+          done
+      - name: Start the API as oa_app with a read-only root filesystem
+        run: |
+          docker run -d --name api --network host --read-only --tmpfs /tmp --cap-drop ALL \
+            -e DATABASE_URL=postgresql+psycopg://oa_app:ci-app@localhost:5432/postgres \
+            -e STORAGE_BACKEND=local -e LOCAL_STORAGE_DIR=/tmp/documents oa-api:ci
+          for i in $(seq 1 30); do curl -fsS localhost:8000/health/ready && exit 0; sleep 1; done
+          docker logs api; exit 1
+      - name: Render a PDF (WeasyPrint libraries and fonts in the image)
+        run: |
+          curl -fsS -o notice.pdf -X POST 'localhost:8000/generate/render?format=pdf' \
+            -H 'content-type: application/json' -d '{"kind": "notice", "data": {"title": "CI", "body": "ok"}}'
+          head -c 4 notice.pdf | grep -q '%PDF'

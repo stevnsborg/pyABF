@@ -1,7 +1,9 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from .db import SessionLocal
 from .routers import condition, document_store, documents, finance, meetings, parties, sales, structure, valuation
 
 app = FastAPI(
@@ -42,4 +44,16 @@ def db_error(request: Request, exc: DBAPIError):
 
 @app.get("/health", tags=["meta"])
 def health():
+    """Liveness: the process answers. Does not touch the database."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["meta"])
+def ready():
+    """Readiness: the database answers. 503 while it does not."""
+    try:
+        with SessionLocal() as session:
+            session.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "database unavailable"})
     return {"status": "ok"}

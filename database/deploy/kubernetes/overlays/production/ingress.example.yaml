@@ -1,0 +1,22 @@
+# Alternative to httproute.yaml for clusters with an Ingress controller. Not in kustomization.yaml:
+# replace httproute.yaml with this file there. Allow uploads of MAX_UPLOAD_MB (25 MB) plus overhead
+# in your controller's own setting for request body size.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: oa-api
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt   # CHANGE, or remove if TLS is handled elsewhere
+spec:
+  ingressClassName: CHANGE-ME
+  tls:
+    - hosts: [api.oa.example.dk]
+      secretName: oa-api-tls
+  rules:
+    - host: api.oa.example.dk
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: oa-api, port: {name: http}}

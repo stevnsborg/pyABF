@@ -1,0 +1,11 @@
+# Build context is the repository root; only these reach the image (see database/Dockerfile).
+**
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!database/requirements.txt
+!database/app/
+!database/db/
+**/__pycache__
+**/*.pyc

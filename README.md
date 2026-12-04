@@ -29,7 +29,7 @@ coverage run -m pytest && coverage report   # tests, the README examples, ≥ 99
 The database tests need a PostgreSQL superuser connection:
 
 ```bash
-pip install -r database/requirements.txt
+pip install -r database/requirements-dev.txt
 cd database && TEST_ADMIN_URL=postgresql://postgres:postgres@localhost:5432/postgres pytest
 ```
 
@@ -477,6 +477,7 @@ Its `/generate` endpoints fill invoices, payment reminders, sales notices, agend
 from the database and render them with `pyabf.documents` (see [Documents](database/README.md#documents)).
 Charges and invoices carry 25 % VAT by default, and valuation reports store the deductions (fradrag)
 registered on each unit, which flow into sales.
+To run it on Kubernetes, see [database/docs/DEPLOYMENT.md](database/docs/DEPLOYMENT.md).
 
 ## License
 

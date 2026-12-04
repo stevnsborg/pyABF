@@ -1,3 +1,4 @@
+# Runtime dependencies of the API (installed in the Docker image).
 fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9
@@ -7,10 +8,6 @@ pydantic>=2.7
 pypdf>=5.0
 cryptography>=43
 boto3>=1.34
-# tests
-pytest>=8
-httpx>=0.27
-moto[s3]>=5.0
 
 # Rendering of /generate documents (Markdown, HTML, PDF) uses pyabf from this repository:
 #   pip install -e "..[docs]"

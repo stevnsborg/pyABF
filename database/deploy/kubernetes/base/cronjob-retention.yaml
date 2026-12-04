@@ -1,0 +1,53 @@
+# Deletes documents past their retention date and prunes the access log (app/retention.py).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: oa-retention
+  labels:
+    app.kubernetes.io/name: oa-retention
+    app.kubernetes.io/component: retention
+spec:
+  schedule: "17 3 * * *"
+  timeZone: Europe/Copenhagen
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: oa-retention
+            app.kubernetes.io/component: retention
+            app.kubernetes.io/part-of: oa
+        spec:
+          restartPolicy: Never
+          serviceAccountName: oa-api
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: retention
+              image: oa-api
+              command: ["python", "-m", "app.retention"]
+              envFrom:
+                - configMapRef: {name: oa-api-config}
+                - secretRef: {name: oa-api-secrets}
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 256Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: ["ALL"]}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: tmp
+              emptyDir: {sizeLimit: 64Mi}
