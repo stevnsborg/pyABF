@@ -1,0 +1,64 @@
+{% extends "base.md.j2" %}
+{% block body %}
+# {{ title }}
+
+{{ fact_lines([
+  (t.date, sent_date | date),
+]) }}
+
+<div class="facts" markdown="1">
+
+{{ fact_lines([
+  (t.time, (date | date(weekday=True)) ~ ((", " ~ (start_time | time)) if start_time else "") ~ (("–" ~ (end_time | time)) if end_time else "")),
+  (t.place, place),
+  (t.invited, invited | join(", ")),
+]) }}
+
+</div>
+
+{% if intro %}
+{{ intro }}
+
+{% endif %}
+## {{ t.agenda }}
+
+{% for row in numbered %}
+{% set item = row.item %}
+### {{ row.number }}. {{ item.title }}
+
+{% set meta = [] %}
+{% if item.kind %}{% set _ = meta.append(t["kind_" ~ item.kind] if ("kind_" ~ item.kind) in t else item.kind) %}{% endif %}
+{% if item.presenter %}{% set _ = meta.append(t.presenter ~ ": " ~ item.presenter) %}{% endif %}
+{% if row.start %}{% set _ = meta.append(row.start ~ ((" (" ~ item.duration ~ " " ~ t.minutes_short ~ ")") if item.duration else "")) %}{% elif item.duration %}{% set _ = meta.append(item.duration ~ " " ~ t.minutes_short) %}{% endif %}
+{% if meta %}
+<p class="item-meta">{{ meta | join(" · ") }}</p>
+
+{% endif %}
+{% if item.description %}
+{{ item.description }}
+
+{% endif %}
+{% for sub in row.sub_items %}
+- **{{ sub.number }}** {{ sub.item.title }}{% if sub.item.presenter %} ({{ sub.item.presenter }}){% endif %}{% if sub.item.description %}: {{ sub.item.description }}{% endif %}
+
+{% endfor %}
+{% if item.attachments %}
+*{{ t.attachments }}: {{ item.attachments | join(", ") }}*
+
+{% endif %}
+{% endfor %}
+{% if attachments %}
+## {{ t.attachments }}
+
+{% for a in attachments %}
+{{ loop.index }}. {{ a }}
+{% endfor %}
+
+{% endif %}
+{% if contact %}
+**{{ t.contact }}:** {{ contact }}
+
+{% endif %}
+{{ t.regards }}  
+{{ signature }}
+{% endblock %}

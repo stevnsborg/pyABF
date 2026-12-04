@@ -8,6 +8,11 @@ units and unit types, pseudonymous ownership, sales with their amounts, expendit
 receipts and payments, and registered improvements and deficits per unit.
 
 - `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views.
+- `db/migrations/0002_documents.sql` — additive: sender details, gap-free invoice numbers, invoices to
+  owners, board, meetings, agenda items, attendance and action items. See [Documents](#documents).
+- `db/migrations/0003_vat_and_valuation.sql` — additive: 25 % VAT on charges and invoices by default,
+  valuation reports and the deductions (fradrag) registered on a unit. See [VAT](#vat) and
+  [Valuation reports and deductions](#valuation-reports-and-deductions).
 - `db/roles.sql` — `oa_app` (the API, no access to personal data) and `oa_pii` (identity store).
 - `app/` — FastAPI + SQLAlchemy 2. Interactive docs at `/docs`.
 - `tests/` — end-to-end tests against a real PostgreSQL.
@@ -79,7 +84,8 @@ administrator, estate agent ...). Parties are optional pseudonyms in `sale_party
 own row in `sale_amount` — purchase price, chattels, improvements, arrears settled, owner-change fee —
 so you can add kinds without schema changes. `area_m2_at_sale` snapshots the area, so price per m²
 stays right if the unit is later changed. `POST /sales/{id}/complete` ends the sellers' ownership and
-starts the buyers' on the takeover date. `GET /sales/summary?unit_type=3V` gives price statistics per type.
+starts the buyers' on the takeover date. `GET /sales/summary?unit_type=3V` gives price statistics per type,
+with improvements, deductions and the total price (purchase price + chattels + improvements − deductions).
 
 ### 4. Expenditure, receipts and payments
 - **Out:** `invoice` (header, VAT, generated total, link to the scanned `document`) → `invoice_line`
@@ -97,6 +103,127 @@ board approval reference, lifespan and depreciation (same model as `pyabf.units.
 responsibility (owner / association), estimated cost and status. A deficit can be resolved by an
 improvement. Both can point to a `work_order` (same fields and lifecycle as the `oa-work-orders`
 register). `v_unit_condition` gives open deficits and remaining improvement value per unit.
+
+### VAT
+
+`association.default_vat_rate` (25 % unless changed) is used whenever a charge or invoice is created
+without its own VAT:
+
+- `charge.amount` is excl. VAT. `vat_rate` defaults to the association's rate; `vat_amount` and
+  `amount_total` are computed (VAT rounded to øre per charge). What an owner owes, pays and is
+  reminded of is `amount_total`: balances, arrears, owner invoices and reminders all use it.
+  `POST /charges/generate` takes `annual_amount` excl. VAT and an optional `vat_rate`.
+- `invoice` and `invoice_line`: without `vat_amount`, each line gets the default rate of its amount
+  and the header gets the sum of the lines (or the rate of its own amount when it has no lines).
+  Give `"vat_amount": "0"` for exempt supplies such as insurance.
+- Charges that existed before the migration keep `vat_rate` 0, so their totals and any payments
+  against them still match.
+- Database triggers apply the same defaults to rows inserted with SQL.
+
+Note: fællesudgifter and boligafgift are normally VAT-exempt (letting of real property), and an
+association may only charge VAT if it is VAT-registered. If that applies to you, set
+`default_vat_rate` to 0 on the association, or `vat_rate` to 0 on the charges in question.
+
+### Valuation reports and deductions
+
+A valuer's report (*vurderingsrapport*) on a unit is a `valuation_report` (date, valuer as a
+counterparty, case number, the PDF as a `document`, optional sale, status `draft` / `final` /
+`disputed` / `superseded`) with `valuation_item`s: `deduction` (fradrag, e.g. for a defect or poor
+maintenance), `improvement` or `chattels`, each with the report's item number, an amount, optional
+links to the `deficit` or `unit_improvement` it concerns, and a status (`registered`, or `remedied` /
+`waived` with a date).
+
+The deductions **registered on a unit** are the `registered` deduction items of its latest final
+report (`v_unit_deduction`, `GET /units/{id}/deductions`).
+
+| Endpoint | |
+|---|---|
+| `POST /valuation-reports` | A report with its items (`items: [...]`) |
+| `GET/PATCH/DELETE /valuation-reports/{id}`, `/valuation-items/{id}` | Edit; e.g. mark an item `remedied` when the seller has fixed it |
+| `GET /units/{id}/deductions` | The registered deductions and their total |
+| `POST /valuation-reports/{id}/apply?sale_id=` | Copy the report's registered deductions onto the sale as `sale_amount` rows of kind `deduction`, one per item (`kinds=improvement&kinds=chattels` also copies those). Repeating it replaces the rows copied earlier, so a remedied item drops out. Only for a final report and an agreed sale |
+
+The sales notice lists each deduction with its item number and subtracts it from the price. It uses
+the sale's `deduction` amounts when there are any, else the registered deductions of the unit's
+report. Without improvement or chattels amounts on the sale, it takes those from the report too, and
+says under the price which report they come from. A defect covered by a deduction is not repeated
+under "known issues".
+
+## Documents
+
+The `/generate` endpoints build documents from the database and render them with
+[`pyabf.documents`](../README.md#documents-invoices-agendas-minutes-sales-notices) in the
+association's house style. The builders (`app/documents/builders.py`) don't depend on pyabf; only
+rendering does (`pip install -e "..[docs]"`; without it the render endpoints answer 501).
+
+Every template has two endpoints:
+
+| Endpoint | Returns |
+|---|---|
+| `POST /generate/<template>/prefill` | JSON draft: `data` (the pyabf data-file format), `style`, `missing` (what the database could not fill, shown as `[[...]]`), `sources` (the row ids used) |
+| `POST /generate/<template>?format=pdf` | The file (`md`, `html` or `pdf`). Same body plus `overrides` (merged into `data`) and `style` |
+
+| Template | Body | Filled from the database | Left to you |
+|---|---|---|---|
+| `owner-invoice` | `unit_id`, `charge_ids` or `due_from`/`due_to`, `issue_date` | Owners' names and address, unit, charge lines and periods with each charge's VAT rate, part-payments, due date, earlier arrears, bank details | Number (assigned on issue) |
+| `payment-reminder` | `unit_id`, `as_of`, `reminder_no`, `reminder_fee` | Overdue charges, paid and outstanding per charge, total, deadline, owners, bank details | – |
+| `sales-notice` | `unit_id`, `sale_id`, `as_of` | Address, floor, area (snapshot at sale), rooms, unit type, purchase price, chattels, improvements, deductions from the valuation report (one line each), takeover date, monthly charge incl. VAT (recurring charges of the year / 12), approved improvements as highlights, open defects in the unit and serious ones in the building as "known issues", contact | Viewings, deadline, how to apply |
+| `agenda` | `meeting_id`, or `association_id` + `meeting_type` + `meeting_date` | Meeting date, time, place, notice text; invited board members with roles; stored items, or suggested items: budget deviations, unpaid supplier invoices, arrears, agreed sales, work orders waiting for the board, serious defects; for general meetings the usual mandatory items | Place and time if not stored |
+| `minutes` | `meeting_id` | Attendance (present, apologies, administrator), chair and minute-taker, quorum, notes, decisions and votes per item and sub-item, action items with owner and due date, next meeting, signature lines | Decisions not yet recorded |
+| `work-order-letter` | `work_order_id`, `letter_date` | Requester's name and address, unit, case ref, board decision ref, who pays, next step; standard text per status | Conditions / reasons |
+| `deficit-notice` | `deficit_id`, `letter_date` | Letter to the unit's owners (owner's or association's responsibility), or a stairwell notice for a common-area defect; severity, deadline, estimated cost | – |
+
+Other endpoints: `GET /generate/templates`, `GET /generate/style?association_id=` (house style from
+the association row and its `document_style`), `POST /generate/render` (render any edited data).
+Invoices to owners: `POST /owner-invoices/issue` takes the next number in the association's series
+and links the charges (409 if one is already invoiced; a failed issue uses no number),
+`GET /owner-invoices/{id}/document?format=pdf` renders an issued invoice again, `PATCH` cancels it
+(the charges are released) or attaches the sent PDF (`document_id`). Meetings:
+`/board-memberships`, `/meetings`, `/meeting-items`, `/meeting-attendance`, `/action-items`, and
+`POST /meetings/{id}/items/suggest` to store the suggested agenda (with links to the work orders,
+defects and sales).
+
+```bash
+curl -X POST "localhost:8000/generate/sales-notice?format=pdf" -o salg-1B.pdf \
+     -H "content-type: application/json" \
+     -d '{"unit_id": 2, "overrides": {"viewings": ["Søndag 7. juni kl. 13-14"], "deadline": "2026-06-10"}}'
+```
+
+**Personal data in documents.** A rendered letter or invoice names the owner, so it is personal data.
+Names and addresses come only from the identity store (`PII_DATABASE_URL`); with `?personal_data=false`,
+or without that connection, they are placeholders such as `[[ejer af lejl. 3B]]`. Board members, meeting
+attendees and requesters are parties too. Generated files are not stored by the API: upload the sent
+PDF to object storage, register it in `oa.document` (new kinds `owner_invoice`, `payment_reminder`,
+`sales_notice`, `agenda`, `minutes`, `letter`, `notice`) and link it, e.g. `owner_invoice.document_id`.
+
+### Schema additions (`db/migrations/0002_documents.sql`)
+
+Additive only: new columns with defaults, new tables, one widened CHECK. It can be applied more
+than once.
+
+| Change | Why |
+|---|---|
+| `association`: `email`, `phone`, `website`, `bank_reg`, `bank_account`, `vat_registered`, `payment_days`, `document_style` (jsonb) | Letterhead, payment details on invoices and reminders, payment terms, design (colours, logo, language, signature) per association |
+| `number_series` + `oa.next_number(association, series, year)` | Gap-free invoice numbers (bogføringsloven): the counter row is locked until commit, and a rollback undoes the increment |
+| `owner_invoice`, `charge.owner_invoice_id` | Invoices the association sends to owners. `oa.invoice` stays the incoming purchase invoices. Paid / open is still derived from `payment_allocation` |
+| `board_membership` | Who is on the board when, and in which role (invitations, signatures) |
+| `meeting`, `meeting_item` (with `parent_id` for 5.1, 5.2 and links to `work_order`, `deficit`, `sale`) | Agendas and, after the meeting, notes, decisions and votes per item |
+| `meeting_attendance` | Present / apologies / proxy, per party or business (administrator, auditor), unit represented |
+| `action_item` | Follow-ups from a meeting with owner, due date and status |
+| `document.kind` widened | Generated documents can be registered like scanned ones |
+
+Further changes worth considering:
+
+1. **Owner invoice lines as rows.** Today an invoice to an owner can only carry charges. A key,
+   a room rental or a recharged repair (an `invoice_line` with `unit_id`) needs a charge first
+   (`kind = 'fee'` / `'other'`). If that becomes common, add `owner_invoice_line` for free lines.
+2. **Sales listing fields.** Viewing times, deadline and allocation rules are not stored. A
+   `sale_listing` table (unit, asking price, viewings, deadline, status) would let the sales
+   notice be filled completely and keep a history of listings.
+3. **Proposals.** A `proposal` table (meeting item, proposer party or board, exact wording,
+   majority required) for general meetings.
+4. **Decision log.** `meeting_item.decision` is the decision. A view `v_decision` over held
+   meetings gives the association's decision log (what the workspace keeps in `decisions.md`).
 
 ## GDPR notes
 
@@ -120,8 +247,10 @@ From this folder (`database/`):
 
 ```bash
 docker compose up -d                       # PostgreSQL 16 on localhost:5432
-psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql -f db/roles.sql
+psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql \
+     -f db/migrations/0002_documents.sql -f db/migrations/0003_vat_and_valuation.sql -f db/roles.sql
 pip install -r requirements.txt
+pip install -e "..[docs]"                  # optional: rendering of /generate documents (pyabf)
 export DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/oa
 uvicorn app.main:app --reload              # http://localhost:8000/docs
 ```

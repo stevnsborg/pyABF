@@ -33,14 +33,22 @@ Homepage = "https://github.com/stevnsborg/pyABF"
 Issues = "https://github.com/stevnsborg/pyABF/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "jinja2>=3.1", "markdown>=3.5"]
 plot = ["matplotlib>=3.8"]
+docs = ["jinja2>=3.1", "markdown>=3.5", "weasyprint>=62"]
+pdf = ["weasyprint>=62"]
+
+[project.scripts]
+pyabf-doc = "pyabf.documents.cli:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "pyabf.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"pyabf.documents" = ["templates/*", "examples/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "README.md"]

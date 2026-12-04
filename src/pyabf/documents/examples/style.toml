@@ -1,0 +1,32 @@
+# House style for every document: letterhead, footer, colours, font, language.
+# Copy this file to the association workspace (e.g. design/style.toml) and edit it.
+
+name = "A/B Eksempelgården"
+tagline = "Andelsboligforening"
+address_lines = ["Eksempelvej 12", "2100 København Ø"]
+cvr = "12345678"
+email = "bestyrelsen@eksempelgaarden.dk"
+phone = "12 34 56 78"
+website = "eksempelgaarden.dk"
+bank_reg = "1234"
+bank_account = "0001234567"
+# logo = "logo.png"            # relative to this file
+language = "da"                 # "da" or "en"
+signature = "Bestyrelsen"
+footer_text = "Administrator: Eksempel Administration A/S"
+
+primary_color = "#1f3a5f"
+accent_color = "#c8553d"
+text_color = "#222222"
+muted_color = "#6b7280"
+font_family = "Inter, 'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif"
+# heading_font_family = "Georgia, serif"
+font_size = 10.5
+page_size = "A4"
+margins_mm = 20
+
+# extra_css = "extra.css"       # appended after the built-in CSS
+# template_dir = "templates"    # your own <kind>.md.j2 files override the built-in ones
+
+# [labels]                      # override single words
+# board = "Bestyrelsen for A/B Eksempelgården"

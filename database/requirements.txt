@@ -5,3 +5,5 @@ psycopg[binary]>=3.2
 pydantic>=2.7
 pytest>=8
 httpx>=0.27
+# Rendering of /generate documents (Markdown, HTML, PDF) uses pyabf from this repository:
+#   pip install -e "..[docs]"

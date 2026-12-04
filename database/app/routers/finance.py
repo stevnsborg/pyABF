@@ -24,9 +24,17 @@ documents = crud_router(m.Document, s.DocumentIn, s.DocumentOut, "/documents", "
                         filters=("association_id", "kind"))
 work_orders = crud_router(m.WorkOrder, s.WorkOrderIn, s.WorkOrderOut, "/work-orders", "work orders",
                           filters=("association_id", "unit_id", "status", "type"))
+def _invoice_vat(db: Session, body: s.InvoiceIn) -> None:
+    """VAT not given on the invoice or a line: the association's default rate (25 %)."""
+    a = db.get(m.Association, body.association_id)
+    if a is None:
+        raise ValueError(f"Association {body.association_id} not found")
+    body.fill_vat(a.default_vat_rate)
+
+
 invoices = crud_router(m.Invoice, s.InvoiceIn, s.InvoiceOut, "/invoices", "finance",
                        filters=("association_id", "counterparty_id", "status", "work_order_id"),
-                       nested={"lines": m.InvoiceLine})
+                       nested={"lines": m.InvoiceLine}, prepare=_invoice_vat)
 charges = crud_router(m.Charge, s.ChargeIn, s.ChargeOut, "/charges", "finance",
                       filters=("unit_id", "fiscal_year_id", "kind"))
 payments = crud_router(m.Payment, s.PaymentIn, s.PaymentOut, "/payments", "finance",
@@ -60,7 +68,7 @@ class BudgetVsActual(BaseModel):
 
 @extra.get("/fiscal-years/{fy_id}/budget-vs-actual", response_model=list[BudgetVsActual])
 def budget_vs_actual(fy_id: int, db: Session = Depends(get_db)):
-    """Actual expense = invoice lines (excl. VAT) by invoice date; actual income = charges raised."""
+    """Actual expense = invoice lines (excl. VAT) by invoice date; actual income = charges raised (excl. VAT)."""
     _get_or_404(db, m.FiscalYear, fy_id)
     rows = db.execute(text("""
         WITH fy AS (SELECT * FROM oa.fiscal_year WHERE id = :fy),
@@ -107,7 +115,8 @@ def split_by_key(total: Decimal, keys: dict[int, Decimal]) -> dict[int, Decimal]
 
 @extra.post("/charges/generate", response_model=list[s.ChargeOut], status_code=201)
 def generate_charges(body: s.ChargeGenerate, db: Session = Depends(get_db)):
-    """Raise a fiscal year's charges for every active unit, split by fordelingstal."""
+    """Raise a fiscal year's charges for every active unit, split by fordelingstal.
+    `annual_amount` is excl. VAT; VAT is added at `vat_rate` (default: the association's, 25 %)."""
     fy: m.FiscalYear = _get_or_404(db, m.FiscalYear, body.fiscal_year_id)
     if fy.association_id != body.association_id or fy.closed:
         raise HTTPException(409, "Fiscal year is closed or belongs to another association")
@@ -132,7 +141,8 @@ def generate_charges(body: s.ChargeGenerate, db: Session = Depends(get_db)):
             created.append(m.Charge(unit_id=unit_id, fiscal_year_id=fy.id, account_id=body.account_id,
                                     kind=body.kind, period_start=start, period_end=end,
                                     due_date=start.replace(day=body.due_day), amount=amount,
-                                    description=body.description))
+                                    description=body.description,
+                                    **({"vat_rate": body.vat_rate} if body.vat_rate is not None else {})))
     db.add_all(created)
     db.commit()
     return created

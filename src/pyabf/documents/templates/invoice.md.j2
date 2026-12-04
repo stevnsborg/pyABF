@@ -1,0 +1,62 @@
+{% extends "base.md.j2" %}
+{% block body %}
+# {{ title }}
+
+<div class="doc-head" markdown="1">
+<div class="recipient" markdown="1">
+
+**{{ t.billed_to }}**  
+{{ ([recipient.name] + recipient.address_lines + ([t.unit ~ " " ~ recipient.unit] if recipient.unit else []) + ([recipient.email] if recipient.email else [])) | join("  \n") }}
+
+</div>
+<div class="meta" markdown="1">
+
+{{ fact_lines([
+  (t.invoice_number, number),
+  (t.invoice_date, issued | date),
+  (t.due_date, due | date),
+  (t.customer_number, recipient.customer_number),
+  (t.cvr, style.cvr),
+]) }}
+
+</div>
+</div>
+
+{% set show_uom = items | selectattr("uom") | list | length > 0 %}
+{% set show_rate = has_vat and (items | map(attribute="vat_rate") | reject("none") | list | length > 0) %}
+| {{ t.description }} | {{ t.quantity }} |{% if show_uom %} {{ t.unit_of_measure }} |{% endif %} {{ t.unit_price }} |{% if show_rate %} {{ t.vat }} |{% endif %} {{ t.amount }} |
+|---|--:|{% if show_uom %}---|{% endif %}--:|{% if show_rate %}--:|{% endif %}--:|
+{% for item in items %}
+| {{ item.description | cell }} | {{ item.quantity | qty }} |{% if show_uom %} {{ item.uom | cell }} |{% endif %} {{ item.unit_price | money }} |{% if show_rate %} {{ (doc._rate(item)) | pct }} |{% endif %} {{ item.amount | money }} |
+{% endfor %}
+
+<div class="totals" markdown="1">
+
+{% if has_vat %}
+| {{ t.subtotal }} | {{ doc.subtotal | money }} |
+|---|--:|
+{% for rate, amount in doc.vat_by_rate.items() %}
+| {{ t.vat }} {{ rate | pct }} | {{ amount | money }} |
+{% endfor %}
+| **{{ t.total_due }}** | **{{ doc.total | money }}** |
+{% else %}
+| **{{ t.total_due }}** | **{{ doc.total | money }}** |
+|---|--:|
+{% endif %}
+
+</div>
+
+{% if not has_vat %}
+<small>{{ t.no_vat }}</small>
+
+{% endif %}
+## {{ t.payment }}
+
+{{ t.payment_text.format(due=(due | date)) }} {% if style.bank_reg and style.bank_account %}{{ t.bank_account.format(reg=style.bank_reg, account=style.bank_account) }}{% else %}[[bank details]]{% endif %}.
+{{ t.reference.format(ref="**" ~ reference ~ "**") }}
+
+{% if notes %}
+{{ notes }}
+
+{% endif %}
+{% endblock %}

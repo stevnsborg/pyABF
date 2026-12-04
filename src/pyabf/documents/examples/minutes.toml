@@ -1,0 +1,50 @@
+kind = "minutes"
+style = "style.toml"
+
+meeting_type = "board"
+date = 2026-12-10
+start_time = "19:00"
+end_time = "20:45"
+place = "Fælleslokalet"
+present = ["Anna Holm (formand)", "Peter Lund (kasserer)", "Sofie Berg", "Ali Demir"]
+absent = ["Karen Juul"]
+minute_taker = "Ali Demir"
+next_meeting = 2027-01-14
+signatures = ["Anna Holm, formand", "Ali Demir, referent"]
+
+[[items]]
+title = "Godkendelse af dagsorden og referat fra sidste møde"
+decision = "Dagsorden og referat blev godkendt."
+
+[[items]]
+title = "Økonomi: status pr. 30. november"
+notes = "Peter gennemgik budgetopfølgningen. Varme ligger 12 % over budget på grund af en kold oktober. Resultatet forventes stadig at holde."
+
+[[items]]
+title = "Vinduesprojekt"
+notes = "Tilbuddene er sammenlignelige. Tilbud A har kortere udførelsestid."
+decision = "Bestyrelsen indstiller tilbud A fra Vinduesfirmaet ApS til generalforsamlingen."
+votes_for = 3
+votes_against = 1
+majority = "simpelt flertal"
+
+[[items]]
+title = "Ansøgning om badeværelsesrenovering, lejl. 7"
+decision = "Godkendt på foreningens standardvilkår."
+
+[[items]]
+title = "Eventuelt"
+notes = "Julearrangement i gården 19. december kl. 15."
+
+[[actions]]
+action = "Send indstilling om vinduer til administrator"
+owner = "Sofie Berg"
+due = 2026-12-17
+
+[[actions]]
+action = "Send godkendelsesbrev til lejl. 7"
+owner = "Anna Holm"
+due = 2026-12-14
+
+[[actions]]
+action = "Bestil gløgg og æbleskiver"

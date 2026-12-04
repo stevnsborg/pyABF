@@ -1,0 +1,14 @@
+{# Shared frame for every document: letterhead, body, footer.
+   The markers let markdown_to_html swap in the styled letterhead/footer. #}
+<!-- letterhead:start -->
+{{ letterhead_lines | join("  \n") }}
+<!-- letterhead:end -->
+
+{% block body %}{% endblock %}
+
+<!-- footer:start -->
+
+---
+
+{{ style.footer_line }}
+<!-- footer:end -->
