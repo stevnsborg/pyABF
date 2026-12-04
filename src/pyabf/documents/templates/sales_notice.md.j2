@@ -29,7 +29,7 @@
 
 | | {{ t.amount }} |
 |---|--:|
-| {{ t.share_value }} | {{ (share_value | money(0)) if share_value is not none else "[[?]]" }} |
+| {{ price_label }} | {{ (share_value | money(0)) if share_value is not none else "[[?]]" }} |
 {% if improvements %}
 | {{ t.improvements }} | {{ improvements | money(0) }} |
 {% endif %}
@@ -64,6 +64,14 @@
 | {{ t.available_from }} | {{ available_from | date }} |
 {% endif %}
 
+{% if disclosures %}
+## {{ t.known_issues }}
+
+{% for d in disclosures %}
+- {{ d }}
+{% endfor %}
+
+{% endif %}
 {% if viewings or deadline %}
 ## {{ t.viewing }}
 

@@ -1,7 +1,7 @@
 """Pydantic request/response models. Literal types mirror the CHECK constraints in db/schema.sql."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional
 
@@ -30,8 +30,18 @@ def partial(model: type[BaseModel], name: str) -> type[BaseModel]:
 class AssociationIn(_Base):
     name: str
     cvr: str | None = None
-    address: str | None = None
+    address: str | None = Field(None, description="Postal address; one line per row or comma-separated")
     fiscal_year_start_month: int = Field(1, ge=1, le=12)
+    # 0002_documents: sender details for letterheads and owner invoices
+    email: str | None = None
+    phone: str | None = None
+    website: str | None = None
+    bank_reg: str | None = Field(None, pattern=r"^[0-9]{4}$")
+    bank_account: str | None = Field(None, pattern=r"^[0-9]{1,10}$")
+    vat_registered: bool = False
+    payment_days: int = Field(14, ge=0, le=90)
+    document_style: dict[str, Any] = Field(default_factory=dict,
+                                           description="pyabf.documents.HouseStyle overrides")
 
 
 class AssociationOut(AssociationIn):
@@ -229,7 +239,10 @@ class CounterpartyOut(CounterpartyIn):
 class DocumentIn(_Base):
     association_id: int
     kind: Literal["invoice", "receipt", "credit_note", "quote", "statement", "inspection_report",
-                  "condition_report", "contract", "photo", "other"]
+                  "condition_report", "contract", "photo", "other",
+                  # 0002_documents: generated documents
+                  "owner_invoice", "payment_reminder", "sales_notice", "agenda", "minutes",
+                  "letter", "notice"]
     title: str
     storage_uri: str
     sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
@@ -328,6 +341,7 @@ class ChargeIn(_Base):
 
 class ChargeOut(ChargeIn):
     id: int
+    owner_invoice_id: int | None = None
 
 
 class ChargeGenerate(_Base):
@@ -466,3 +480,121 @@ class UnitCondition(_Base):
     improvements: int
     improvement_cost: Decimal
     improvement_remaining_value: Decimal
+
+
+# --- Documents: owner invoices, board and meetings (0002_documents) --------------------------
+
+class OwnerInvoiceOut(_Base):
+    id: int
+    association_id: int
+    unit_id: int
+    invoice_no: str
+    issue_date: date
+    due_date: date
+    status: Literal["issued", "cancelled"]
+    document_id: int | None
+    notes: str | None
+    created_at: datetime
+    charges: list[ChargeOut] = []
+
+
+class OwnerInvoicePatch(_Base):
+    status: Literal["issued", "cancelled"] | None = None
+    document_id: int | None = None
+    notes: str | None = None
+
+
+class BoardMembershipIn(_Base):
+    association_id: int
+    party_id: uuid.UUID
+    role: Literal["chair", "vice_chair", "treasurer", "secretary", "member", "alternate"]
+    valid_from: date
+    valid_to: date | None = None
+
+
+class BoardMembershipOut(BoardMembershipIn):
+    id: int
+
+
+MeetingType = Literal["board", "general", "extraordinary", "committee", "other"]
+
+
+class MeetingIn(_Base):
+    association_id: int
+    meeting_type: MeetingType = "board"
+    title: str | None = None
+    meeting_date: date
+    start_time: time | None = None
+    end_time: time | None = None
+    place: str | None = None
+    status: Literal["planned", "notice_sent", "held", "minutes_approved", "cancelled"] = "planned"
+    notice_sent_date: date | None = None
+    intro: str | None = None
+    contact: str | None = None
+    quorum: str | None = None
+    minutes_approved_date: date | None = None
+
+
+class MeetingOut(MeetingIn):
+    id: int
+    created_at: datetime
+
+
+class MeetingItemIn(_Base):
+    meeting_id: int
+    parent_id: int | None = None
+    position: int = Field(gt=0)
+    title: str
+    description: str | None = None
+    kind: Literal["decision", "orientation", "discussion"] | None = None
+    presenter_party: uuid.UUID | None = None
+    duration_minutes: int | None = Field(None, gt=0)
+    work_order_id: int | None = None
+    deficit_id: int | None = None
+    sale_id: int | None = None
+    notes: str | None = None
+    decision: str | None = None
+    votes_for: int | None = Field(None, ge=0)
+    votes_against: int | None = Field(None, ge=0)
+    votes_abstain: int | None = Field(None, ge=0)
+    majority: str | None = None
+
+
+class MeetingItemOut(MeetingItemIn):
+    id: int
+
+
+class MeetingAttendanceIn(_Base):
+    meeting_id: int
+    party_id: uuid.UUID | None = None
+    counterparty_id: int | None = None
+    role: Literal["member", "chair", "minute_taker", "owner", "administrator", "auditor", "guest"] = "member"
+    attendance: Literal["invited", "present", "absent", "proxy"] = "invited"
+    proxy_holder_party: uuid.UUID | None = None
+    represents_unit_id: int | None = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if (self.party_id is None) == (self.counterparty_id is None):
+            raise ValueError("set exactly one of party_id or counterparty_id")
+        if (self.attendance == "proxy") != (self.proxy_holder_party is not None):
+            raise ValueError("proxy_holder_party is required exactly when attendance is 'proxy'")
+        return self
+
+
+class MeetingAttendanceOut(MeetingAttendanceIn):
+    id: int
+
+
+class ActionItemIn(_Base):
+    meeting_item_id: int
+    title: str
+    owner_party: uuid.UUID | None = None
+    due_date: date | None = None
+    status: Literal["open", "done", "cancelled"] = "open"
+    done_date: date | None = None
+    work_order_id: int | None = None
+
+
+class ActionItemOut(ActionItemIn):
+    id: int

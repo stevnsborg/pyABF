@@ -95,6 +95,7 @@ LABELS: dict[str, dict[str, str]] = {
         "deadline": "Interesse meldes senest",
         "price": "Pris",
         "how_to_apply": "Sådan gør du",
+        "known_issues": "Kendte forhold",
         "price_note": (
             "Prisen er den maksimale pris efter foreningens seneste "
             "generalforsamlingsgodkendte andelsværdi."
@@ -187,6 +188,7 @@ LABELS: dict[str, dict[str, str]] = {
         "deadline": "Register interest by",
         "price": "Price",
         "how_to_apply": "How to apply",
+        "known_issues": "Known issues",
         "price_note": (
             "The price is the maximum price under the share value last "
             "approved by the general meeting."

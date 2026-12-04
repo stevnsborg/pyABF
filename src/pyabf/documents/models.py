@@ -453,6 +453,10 @@ class SalesNotice(Document):
         how_to_apply: How the unit is allocated (waiting list etc.).
         price_note: Override the standard note under the price; ``""``
             hides it.
+        price_label: Label of the main price line; defaults to
+            "Andelsværdi". Use "Købesum" for an owner-occupied flat.
+        disclosures: Known defects or other conditions a buyer must know
+            about, one per item (shown under "Kendte forhold").
         title: Heading; defaults to "Andel til salg".
         date: Date of the notice; defaults to today.
 
@@ -481,6 +485,8 @@ class SalesNotice(Document):
     highlights: list[str] = field(default_factory=list)
     how_to_apply: str | None = None
     price_note: str | None = None
+    price_label: str | None = None
+    disclosures: list[str] = field(default_factory=list)
     title: str | None = None
     date: DateLike = None
 
@@ -521,6 +527,7 @@ class SalesNotice(Document):
             "title": self.title or t["for_sale"],
             "price_note": t["price_note"] if self.price_note is None
             else self.price_note,
+            "price_label": self.price_label or t["share_value"],
         }
 
 

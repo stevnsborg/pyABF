@@ -449,6 +449,8 @@ association (*ejerforening*): units and unit types, pseudonymous (GDPR) ownershi
 amounts, expenditure with receipts and payments, and improvements and deficits per unit. It does
 not depend on the `pyabf` package and is not installed with it. See
 [database/README.md](database/README.md) and the diagram in `database/docs/data-model.html`.
+Its `/generate` endpoints fill invoices, payment reminders, sales notices, agendas, minutes and letters
+from the database and render them with `pyabf.documents` (see [Documents](database/README.md#documents)).
 
 ## License
 

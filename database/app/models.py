@@ -4,7 +4,10 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
+from datetime import time
+
 from sqlalchemy import Computed, ForeignKey, MetaData, Numeric, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 Money = Numeric(14, 2)
@@ -28,6 +31,15 @@ class Association(Base):
     address: Mapped[str | None]
     fiscal_year_start_month: Mapped[int] = mapped_column(server_default="1")
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    # 0002_documents
+    email: Mapped[str | None]
+    phone: Mapped[str | None]
+    website: Mapped[str | None]
+    bank_reg: Mapped[str | None]
+    bank_account: Mapped[str | None]
+    vat_registered: Mapped[bool] = mapped_column(server_default=text("false"))
+    payment_days: Mapped[int] = mapped_column(server_default="14")
+    document_style: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
 
 
 class Building(Base):
@@ -257,6 +269,7 @@ class Charge(Base):
     due_date: Mapped[date]
     amount: Mapped[Decimal] = mapped_column(Money)
     description: Mapped[str | None]
+    owner_invoice_id: Mapped[int | None] = mapped_column(fk("owner_invoice.id", ondelete="SET NULL"))
 
 
 class Payment(Base):
@@ -322,4 +335,97 @@ class Deficit(Base):
     estimated_cost: Mapped[Decimal | None] = mapped_column(Money)
     resolved_date: Mapped[date | None]
     resolved_by_improvement_id: Mapped[int | None] = mapped_column(fk("unit_improvement.id"))
+    work_order_id: Mapped[int | None] = mapped_column(fk("work_order.id"))
+
+
+# --- 6. Documents: owner invoices, board and meetings (db/migrations/0002_documents.sql) -----------
+
+class OwnerInvoice(Base):
+    __tablename__ = "owner_invoice"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    unit_id: Mapped[int] = mapped_column(fk("unit.id"))
+    invoice_no: Mapped[str]
+    issue_date: Mapped[date]
+    due_date: Mapped[date]
+    status: Mapped[str] = mapped_column(server_default="issued")
+    document_id: Mapped[int | None] = mapped_column(fk("document.id"))
+    notes: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+    charges: Mapped[list["Charge"]] = relationship(lazy="selectin", order_by="Charge.due_date")
+
+
+class BoardMembership(Base):
+    __tablename__ = "board_membership"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    party_id: Mapped[uuid.UUID] = mapped_column(fk("party.id"))
+    role: Mapped[str]
+    valid_from: Mapped[date]
+    valid_to: Mapped[date | None]
+
+
+class Meeting(Base):
+    __tablename__ = "meeting"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    meeting_type: Mapped[str] = mapped_column(server_default="board")
+    title: Mapped[str | None]
+    meeting_date: Mapped[date]
+    start_time: Mapped[time | None]
+    end_time: Mapped[time | None]
+    place: Mapped[str | None]
+    status: Mapped[str] = mapped_column(server_default="planned")
+    notice_sent_date: Mapped[date | None]
+    intro: Mapped[str | None]
+    contact: Mapped[str | None]
+    quorum: Mapped[str | None]
+    minutes_approved_date: Mapped[date | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+
+class MeetingItem(Base):
+    __tablename__ = "meeting_item"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(fk("meeting.id", ondelete="CASCADE"))
+    parent_id: Mapped[int | None] = mapped_column(fk("meeting_item.id", ondelete="CASCADE"))
+    position: Mapped[int]
+    title: Mapped[str]
+    description: Mapped[str | None]
+    kind: Mapped[str | None]
+    presenter_party: Mapped[uuid.UUID | None] = mapped_column(fk("party.id"))
+    duration_minutes: Mapped[int | None]
+    work_order_id: Mapped[int | None] = mapped_column(fk("work_order.id"))
+    deficit_id: Mapped[int | None] = mapped_column(fk("deficit.id"))
+    sale_id: Mapped[int | None] = mapped_column(fk("sale.id"))
+    notes: Mapped[str | None]
+    decision: Mapped[str | None]
+    votes_for: Mapped[int | None]
+    votes_against: Mapped[int | None]
+    votes_abstain: Mapped[int | None]
+    majority: Mapped[str | None]
+
+
+class MeetingAttendance(Base):
+    __tablename__ = "meeting_attendance"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_id: Mapped[int] = mapped_column(fk("meeting.id", ondelete="CASCADE"))
+    party_id: Mapped[uuid.UUID | None] = mapped_column(fk("party.id"))
+    counterparty_id: Mapped[int | None] = mapped_column(fk("counterparty.id"))
+    role: Mapped[str] = mapped_column(server_default="member")
+    attendance: Mapped[str] = mapped_column(server_default="invited")
+    proxy_holder_party: Mapped[uuid.UUID | None] = mapped_column(fk("party.id"))
+    represents_unit_id: Mapped[int | None] = mapped_column(fk("unit.id"))
+
+
+class ActionItem(Base):
+    __tablename__ = "action_item"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    meeting_item_id: Mapped[int] = mapped_column(fk("meeting_item.id", ondelete="CASCADE"))
+    title: Mapped[str]
+    owner_party: Mapped[uuid.UUID | None] = mapped_column(fk("party.id"))
+    due_date: Mapped[date | None]
+    status: Mapped[str] = mapped_column(server_default="open")
+    done_date: Mapped[date | None]
     work_order_id: Mapped[int | None] = mapped_column(fk("work_order.id"))
