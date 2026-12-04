@@ -1,0 +1,92 @@
+{% extends "base.md.j2" %}
+{% block body %}
+# {{ title }}
+
+<p class="subtitle">{{ address }}{% if floor %}, {{ floor }}{% endif %} · {{ t.unit_number }} {{ unit_number }}</p>
+
+<div class="highlight" markdown="1">
+
+{{ [
+  ("**" ~ t.total_price ~ " " ~ (doc.total_price | money(0)) ~ "**") if share_value is not none else "**" ~ t.total_price ~ " [[price?]]**",
+  ((area | num) ~ " m²") if area else "",
+  (rooms ~ " " ~ t.rooms | lower) if rooms else "",
+  (t.monthly_charge ~ " " ~ (monthly_charge | money(0))) if monthly_charge else "",
+] | select | join(" · ") }}
+
+</div>
+
+{% if highlights %}
+{% for h in highlights %}
+- {{ h }}
+{% endfor %}
+
+{% endif %}
+{% if description %}
+{{ description }}
+
+{% endif %}
+## {{ t.price }}
+
+| | {{ t.amount }} |
+|---|--:|
+| {{ t.share_value }} | {{ (share_value | money(0)) if share_value is not none else "[[?]]" }} |
+{% if improvements %}
+| {{ t.improvements }} | {{ improvements | money(0) }} |
+{% endif %}
+{% if chattels %}
+| {{ t.chattels }} | {{ chattels | money(0) }} |
+{% endif %}
+| **{{ t.total_price }}** | **{{ doc.total_price | money(0) }}** |
+
+{% if price_note %}
+<small>{{ price_note }}</small>
+
+{% endif %}
+## {{ t.facts }}
+
+| | |
+|---|---|
+| {{ t.unit_number }} | {{ unit_number }} |
+| {{ t.address }} | {{ address | cell }} |
+{% if floor %}
+| {{ t.floor }} | {{ floor }} |
+{% endif %}
+{% if area %}
+| {{ t.area }} | {{ area | num }} m² |
+{% endif %}
+{% if rooms %}
+| {{ t.rooms }} | {{ rooms }} |
+{% endif %}
+{% if monthly_charge %}
+| {{ t.monthly_charge }} | {{ monthly_charge | money(0) }} |
+{% endif %}
+{% if available_from %}
+| {{ t.available_from }} | {{ available_from | date }} |
+{% endif %}
+
+{% if viewings or deadline %}
+## {{ t.viewing }}
+
+{% for v in viewings %}
+- {{ v }}
+{% endfor %}
+
+{% if deadline %}
+**{{ t.deadline }}:** {{ deadline | date(weekday=True) }}
+
+{% endif %}
+{% endif %}
+{% if how_to_apply %}
+## {{ t.how_to_apply }}
+
+{{ how_to_apply }}
+
+{% endif %}
+{% if contact %}
+## {{ t.contact }}
+
+{{ contact }}
+
+{% endif %}
+<p class="dateline">{{ (date or today) | date }}</p>
+{% endblock %}

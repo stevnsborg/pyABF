@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="{{ style.language }}">
+<head>
+<meta charset="utf-8">
+<title>{{ title }}</title>
+<style>
+:root {
+  --primary: {{ style.primary_color }};
+  --accent: {{ style.accent_color }};
+  --text: {{ style.text_color }};
+  --muted: {{ style.muted_color }};
+  --primary-tint: {{ primary_tint }};
+  --accent-tint: {{ accent_tint }};
+  --font: {{ style.font_family | safe }};
+  --heading-font: {{ style.heading_font | safe }};
+  --font-size: {{ style.font_size }}pt;
+}
+@page {
+  size: {{ style.page_size }};
+  margin: {{ style.margins_mm }}mm {{ style.margins_mm }}mm {{ style.margins_mm + 6 }}mm;
+  @bottom-left {
+    content: {{ footer_css }};
+    font-family: {{ style.font_family | safe }};
+    font-size: 7.5pt; color: {{ style.muted_color }};
+  }
+  @bottom-right {
+    content: {{ page_css }} counter(page) {{ of_css }} counter(pages);
+    font-family: {{ style.font_family | safe }};
+    font-size: 7.5pt; color: {{ style.muted_color }};
+  }
+}
+{{ css }}
+</style>
+</head>
+<body>
+<header class="letterhead">
+  <div class="sender">
+    {% if logo_uri %}<img class="logo" src="{{ logo_uri }}" alt="">{% endif %}
+    <div>
+      <div class="org-name">{{ style.name }}</div>
+      {% if style.tagline %}<div class="tagline">{{ style.tagline }}</div>{% endif %}
+    </div>
+  </div>
+  <div class="sender-details">
+    {% for line in style.address_lines %}<div>{{ line }}</div>{% endfor %}
+    {% if style.cvr %}<div>{{ t.cvr }} {{ style.cvr }}</div>{% endif %}
+    {% if style.email %}<div>{{ style.email }}</div>{% endif %}
+    {% if style.phone %}<div>{{ style.phone }}</div>{% endif %}
+    {% if style.website %}<div>{{ style.website }}</div>{% endif %}
+  </div>
+</header>
+<main class="document">
+{{ body }}
+</main>
+</body>
+</html>

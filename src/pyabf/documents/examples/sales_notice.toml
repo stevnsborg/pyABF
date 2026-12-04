@@ -1,0 +1,26 @@
+kind = "sales_notice"
+style = "style.toml"
+
+unit_number = "12"
+address = "Eksempelvej 12, 2. tv."
+floor = "2. sal"
+area = 72
+rooms = 3
+share_value = 452_000
+improvements = 38_500
+chattels = 6_000
+monthly_charge = 4_250
+available_from = 2027-02-01
+deadline = 2027-01-08
+viewings = ["Søndag 3. januar 2027 kl. 13-14", "Tirsdag 5. januar 2027 kl. 17-18"]
+highlights = ["Lys trevær. lejlighed mod gården", "Nyt køkken (2022)", "Altan mod vest"]
+description = """
+Lejligheden har to værelser mod gården og en stue mod gaden. Køkkenet er
+fra 2022, og badeværelset er renoveret i 2019. Der hører et kælderrum til.
+"""
+how_to_apply = """
+Lejligheden udbydes efter foreningens venteliste (vedtægternes § 14).
+Står du på ventelisten, så meld din interesse til kontaktpersonen inden fristen.
+"""
+contact = "Anna Holm, 20 30 40 50, bestyrelsen@eksempelgaarden.dk"
+date = 2026-12-15

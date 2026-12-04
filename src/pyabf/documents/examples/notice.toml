@@ -1,0 +1,17 @@
+kind = "notice"
+style = "style.toml"
+
+title = "Vandet lukkes tirsdag 12. januar"
+date = 2027-01-04
+body = """
+VVS-firmaet udskifter stigstrengene i opgang A. Vandet er lukket i hele
+opgangen mens arbejdet står på.
+
+- Fyld en kande vand aftenen før.
+- Lad være med at bruge opvaske- og vaskemaskine i tidsrummet.
+"""
+
+[facts]
+"Hvad" = "Udskiftning af stigstrenge, opgang A"
+"Hvornår" = "Tirsdag 12. januar 2027 kl. 8-15"
+"Hvor" = "Alle lejligheder i opgang A"

@@ -15,6 +15,7 @@ Requires Python 3.12+.
 ```bash
 pip install -e ".[dev]"
 pip install -e ".[plot]"   # optional: matplotlib for pyabf.plotting
+pip install -e ".[docs]"   # optional: documents (Jinja2, Markdown, WeasyPrint for PDF)
 ```
 
 Run the tests (including the examples in this README):
@@ -38,6 +39,7 @@ pytest
 | `pyabf.valuation` | `ValuationAssumptions`, `DCFModel`, `run_sensitivity`, `run_monte_carlo`, `ValuationReport`, `BudgetValuationMapping` |
 | `pyabf.project` | `ProjectPlan`: a project budget paid monthly over its duration; a share of it is added to the valuation's improvements |
 | `pyabf.financing` | `ProjectFinancing`: pay a project from a loan, a construction credit, liquid assets or a mix, with deposit interest; the credit is refinanced by a loan or paid from the bank at the end |
+| `pyabf.documents` | `Invoice`, `Agenda`, `Minutes`, `SalesNotice`, `Notice`, `HouseStyle`: templated documents in one house style, exported to Markdown, HTML and PDF (needs the `docs` extra) |
 | `pyabf.ois` | `OISClient`, `fetch_units`, `fetch_floors`: load a property's BBR units and floors (basements, roof floors) from OIS.dk by BFE number |
 
 All amounts are in DKK. Rates are fractions (`0.02` = 2 %).
@@ -345,6 +347,85 @@ does not cover are kept, and keyword overrides win over the budget.
 The stored `valuation_assumptions` are not changed; store the result there
 to use it by default. `mapping.apply(assumptions, budget)` does the same
 without a cooperative.
+
+### Documents: invoices, agendas, minutes, sales notices
+
+`pyabf.documents` drafts the association's documents from templates. Each
+document type is a dataclass whose fields are the variable contents (unit
+number, price, line items, agenda items ...). The design is a
+`HouseStyle`: letterhead, footer, colours, font and language. Every type
+renders through the same base template and stylesheet, so all documents
+look alike.
+
+| Type | Contents |
+| --- | --- |
+| `Invoice` | recipient, line items (quantity × unit price), VAT per line or per invoice, due date, bank details, payment reference |
+| `Agenda` | board / general / extraordinary meeting, numbered items with sub-items (5.1, 5.2), kind, presenter, minutes per item (start times are computed), attachments |
+| `Minutes` | attendance, chair and minute-taker, quorum, notes and exact decisions per item, votes and majority, action items, next meeting, signature lines; `Minutes.from_agenda(agenda)` starts from the agenda |
+| `SalesNotice` | an andel for sale: unit number, area, rooms, share value + improvements + chattels = price, monthly charge, viewings, deadline; `SalesNotice.from_unit(unit, ...)` takes them from a `CooperativeUnit` |
+| `Notice` | a letter or stairwell notice: title, key facts (what / when / where), Markdown body |
+
+```python
+>>> from pyabf.documents import HouseStyle, Invoice, LineItem, Party
+>>> style = HouseStyle(name="A/B Example", address_lines=["Street 1", "2100 København Ø"],
+...                    cvr="12345678", bank_reg="1234", bank_account="0001234567")
+>>> invoice = Invoice("2026-014", Party("Jens Hansen", unit="12"),
+...                   [LineItem("Extra key", 2, 150, "stk."),
+...                    LineItem("Hall rental", 1, 500)],
+...                   issue_date="2026-12-04", payment_days=14)
+>>> invoice.total, str(invoice.due)
+(800.0, '2026-12-18')
+>>> md = invoice.to_markdown(style)       # Danish by default; language="en" for English
+>>> print(md[md.index("| Beskrivelse"):md.index("<div class=\"totals\"")].strip())
+| Beskrivelse | Antal | Enhed | Stk.-pris | Beløb |
+|---|--:|---|--:|--:|
+| Extra key | 2 | stk. | 150,00 kr. | 300,00 kr. |
+| Hall rental | 1 |  | 500,00 kr. | 500,00 kr. |
+
+```
+
+Export:
+
+```python
+invoice.to_pdf("outbox/invoice-2026-014.pdf", style)       # PDF
+invoice.save("outbox/invoice-2026-014", style, pdf=True)   # .md and .pdf
+html = invoice.to_html(style)                              # standalone HTML
+
+from pyabf.documents import markdown_to_pdf
+markdown_to_pdf("outbox/invoice-2026-014.md", "outbox/invoice-2026-014.pdf", style)
+```
+
+`markdown_to_pdf` exports any Markdown file in the house design, including
+one edited by hand after rendering. The letterhead and footer in the
+Markdown sit between `<!-- letterhead:start/end -->` and
+`<!-- footer:start/end -->` markers and are replaced by the styled
+versions. PDF export uses WeasyPrint. If WeasyPrint is not installed or its
+system libraries are missing (common on Windows), it falls back to headless
+Chromium through Playwright (`pip install playwright && playwright install
+chromium`, or set `PYABF_CHROMIUM` to an installed Chrome).
+
+**From data files.** Keep the house style in one `style.toml` and each
+document's variables in a `.toml` (or `.json`) file with a `kind` key. The
+`pyabf-doc` command (also `python -m pyabf.documents`) renders them:
+
+```bash
+pyabf-doc example style -o design/style.toml        # starter house style
+pyabf-doc example sales_notice -o data/salg-12.toml  # starter data file
+pyabf-doc render data/salg-12.toml --style design/style.toml -o outbox/salg-12 --pdf
+pyabf-doc pdf outbox/salg-12.md --style design/style.toml   # after editing the .md
+pyabf-doc kinds                                       # list document types
+```
+
+Values that are missing appear as `[[...]]` in the output and are listed
+on stderr.
+
+**Changing the design.** Colours, fonts, logo, page size, language and
+single labels are fields in `style.toml`. For more, set `extra_css` (CSS
+appended to the base stylesheet) or `template_dir`, a folder whose
+`<kind>.md.j2` files replace the built-in templates
+(`src/pyabf/documents/templates/`). A new document type is a template
+that starts with `{% extends "base.md.j2" %}`, rendered with
+`render_template(path, data, style)`.
 
 ### Plots
 
