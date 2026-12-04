@@ -1,51 +1,34 @@
-"""
-sensitivity.py — Sensitivity analysis for the DCF valuation model.
+"""Two-way sensitivity of the DCF value: required return × rent level.
 
-Generates a grid of property values varying two key parameters:
-
-    1. **Required real return** (afkastkrav) — varies ±0.75% in steps of 0.25%
-    2. **Rent level** (boliglejeniveau) — varies ±2% in steps of 1%
-
-The defaults (7 rows × 5 columns) match the sensitivity table commonly
-included in a valuarvurdering.  Grid dimensions and step sizes are
-configurable.
-
-When the rent level is varied, both ``modernized_rent_per_sqm`` and
-``total_base_residential_rent`` are scaled by the same percentage;
-``base_rent_per_sqm`` is left unchanged.
-
-Contains:
-    SensitivityGrid   — Computed grid of valuations
-    run_sensitivity    — Convenience function to build the grid
+The default grid (7 × 5) is the table of a typical valuarvurdering: the
+required real return ±0.75 percentage points in steps of 0.25, and the
+rent level ±2 % in steps of 1 %. A rent offset scales both
+``modernized_rent_per_sqm`` and ``total_base_residential_rent``;
+``base_rent_per_sqm`` is unchanged.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from copy import deepcopy
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
 from .assumptions import ValuationAssumptions
 from .dcf_model import DCFModel
+from .monte_carlo import with_parameters
 
 
 @dataclass(frozen=True)
 class SensitivityGrid:
-    """Result of a two-dimensional sensitivity analysis.
+    """Property values (DKK) over a grid of offsets.
 
     Attributes:
-        yield_offsets: Array of yield offsets (percentage points)
-            relative to the base required real return.
-            E.g. [-0.0075, -0.005, ..., 0.005, 0.0075].
-        rent_offsets: Array of rent-level offsets (percentage change)
-            relative to the base modernized rent level.
-            E.g. [-0.02, -0.01, 0.0, 0.01, 0.02].
-        values: 2D array of total property values (DKK).
-            Shape: (len(yield_offsets), len(rent_offsets)).
-        base_yield: The base required real return (before offsets).
-        base_rent: The base modernized rent per m² (before offsets).
+        yield_offsets: Offsets to the required real return (rows).
+        rent_offsets: Relative offsets to the rent level (columns).
+        values: Property values, shape ``(len(yield_offsets), len(rent_offsets))``.
+        base_yield: The base required real return.
+        base_rent: The base modernized rent per m².
     """
 
     yield_offsets: np.ndarray
@@ -55,35 +38,14 @@ class SensitivityGrid:
     base_rent: float
 
     def to_dataframe(self) -> pd.DataFrame:
-        """Convert the grid to a pandas DataFrame.
-
-        Rows are labelled with the absolute yield (e.g. "2.50%", "2.75%").
-        Columns are labelled with the absolute rent level (DKK/m²).
-
-        The base-case cell is at the intersection of the un-offset
-        yield and rent level.
-
-        Returns:
-            DataFrame with formatted labels and values rounded to
-            the nearest integer.
-        """
-        row_labels = [
-            f"{(self.base_yield + offset) * 100:.2f}%"
-            for offset in self.yield_offsets
-        ]
-        col_labels = [
-            f"{self.base_rent * (1 + offset):,.0f} DKK/m²"
-            for offset in self.rent_offsets
-        ]
-
-        df = pd.DataFrame(
+        """The grid with absolute labels (``"3.25%"``, ``"1,400 DKK/m²"``), values rounded."""
+        return pd.DataFrame(
             np.round(self.values).astype(int),
-            index=row_labels,
-            columns=col_labels,
+            index=pd.Index([f"{(self.base_yield + o) * 100:.2f}%" for o in self.yield_offsets],
+                           name="Required real return"),
+            columns=pd.Index([f"{self.base_rent * (1 + o):,.0f} DKK/m²" for o in self.rent_offsets],
+                             name="Modernized rent (DKK/m²)"),
         )
-        df.index.name = "Required real return"
-        df.columns.name = "Modernized rent (DKK/m²)"
-        return df
 
 
 def run_sensitivity(
@@ -93,64 +55,25 @@ def run_sensitivity(
     rent_steps: int = 2,
     rent_step_size: float = 0.01,
 ) -> SensitivityGrid:
-    """Run a two-dimensional sensitivity analysis.
-
-    Varies the required real return and the modernized rent level
-    symmetrically around the base case, computes a DCF valuation for
-    each combination, and returns the grid.
+    """Value the property for every combination of offsets.
 
     Args:
-        assumptions: Base-case assumptions.
-        yield_steps: Number of steps above and below the base yield.
-            Default 3 → offsets -0.75%, -0.50%, -0.25%, 0, +0.25%,
-            +0.50%, +0.75% (7 rows).
-        yield_step_size: Size of each yield step (percentage points).
-            Default 0.0025 = 0.25%.
-        rent_steps: Number of steps above and below the base rent.
-            Default 2 → offsets -2%, -1%, 0, +1%, +2% (5 columns).
-        rent_step_size: Size of each rent step (percentage change).
-            Default 0.01 = 1%.
-
-    Returns:
-        A ``SensitivityGrid`` with the computed values.
+        assumptions: The base case (not changed).
+        yield_steps: Steps above and below the base return (3 → 7 rows).
+        yield_step_size: Step of the return (0.0025 = 0.25 pp).
+        rent_steps: Steps above and below the base rent (2 → 5 columns).
+        rent_step_size: Relative step of the rent (0.01 = 1 %).
     """
     base_yield = assumptions.economic.required_real_return
     base_rent = assumptions.rent.modernized_rent_per_sqm
-    base_residential = assumptions.rent.total_base_residential_rent
-
-    # Build offset arrays from integer steps (float arange can overshoot
-    # and add an extra row/column)
-    yield_offsets = np.arange(-yield_steps, yield_steps + 1) * yield_step_size
-    rent_offsets = np.arange(-rent_steps, rent_steps + 1) * rent_step_size
-
-    # Round to avoid floating-point drift
-    yield_offsets = np.round(yield_offsets, 6)
-    rent_offsets = np.round(rent_offsets, 6)
-
-    values = np.zeros((len(yield_offsets), len(rent_offsets)))
-
-    for i, y_offset in enumerate(yield_offsets):
-        for j, r_offset in enumerate(rent_offsets):
-            # Deep-copy to avoid mutating the original
-            a = deepcopy(assumptions)
-
-            # Adjust required real return
-            a.economic.required_real_return = base_yield + y_offset
-
-            # Adjust rent level: both the per-m² rate and the base total
-            # (the base total is also scaled so the un-modernized rent
-            # tracks the same percentage change)
-            a.rent.modernized_rent_per_sqm = base_rent * (1 + r_offset)
-            a.rent.total_base_residential_rent = base_residential * (1 + r_offset)
-
-            model = DCFModel(a)
-            result = model.compute()
-            values[i, j] = result.total_value
-
-    return SensitivityGrid(
-        yield_offsets=yield_offsets,
-        rent_offsets=rent_offsets,
-        values=values,
-        base_yield=base_yield,
-        base_rent=base_rent,
-    )
+    base_roll = assumptions.rent.total_base_residential_rent
+    yield_offsets = np.round(np.arange(-yield_steps, yield_steps + 1) * yield_step_size, 6)
+    rent_offsets = np.round(np.arange(-rent_steps, rent_steps + 1) * rent_step_size, 6)
+    values = np.array([[
+        DCFModel(with_parameters(assumptions, {
+            "economic.required_real_return": base_yield + dy,
+            "rent.modernized_rent_per_sqm": base_rent * (1 + dr),
+            "rent.total_base_residential_rent": base_roll * (1 + dr),
+        })).compute().total_value
+        for dr in rent_offsets] for dy in yield_offsets])
+    return SensitivityGrid(yield_offsets, rent_offsets, values, base_yield, base_rent)

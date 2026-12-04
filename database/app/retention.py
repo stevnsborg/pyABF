@@ -8,7 +8,7 @@ Run the job daily:   python -m app.retention
 
 import calendar
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -94,7 +94,7 @@ def delete_document_content(db: Session, storage: Storage, doc: m.Document) -> N
     doc.content_text = None
     doc.extracted = {}
     doc.status = "deleted"
-    doc.deleted_at = datetime.now(timezone.utc)
+    doc.deleted_at = datetime.now(UTC)
 
 
 def run(db: Session, storage: Storage, today: date | None = None, actor: str = "retention-job",
@@ -108,7 +108,7 @@ def run(db: Session, storage: Storage, today: date | None = None, actor: str = "
         delete_document_content(db, storage, doc)
         db.add(m.DocumentAccessLog(document_id=doc.id, actor=actor, role=role, action="retention_delete",
                                    detail={"retention_until": doc.retention_until.isoformat()}))
-    cutoff = datetime.now(timezone.utc) - timedelta(days=get_settings().access_log_retention_days)
+    cutoff = datetime.now(UTC) - timedelta(days=get_settings().access_log_retention_days)
     pruned = db.execute(text("DELETE FROM oa.document_access_log WHERE at < :c"), {"c": cutoff}).rowcount
     db.commit()
     return {"deleted": [d.id for d in due], "access_log_entries_pruned": pruned}

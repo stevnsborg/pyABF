@@ -9,8 +9,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 pytest.importorskip("cryptography")
-from app.crypto import CryptoError, decrypt_document, encrypt_document  # noqa: E402
-from app.storage import LocalStorage, StorageNotFound, storage_key  # noqa: E402
+from app.crypto import CryptoError, decrypt_document, encrypt_document
+from app.storage import LocalStorage, StorageNotFound, storage_key
 
 
 def test_encryption_round_trip_and_binding():

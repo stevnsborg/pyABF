@@ -1,28 +1,17 @@
-"""
-shares.py — From property value to share price (andelsværdiberegning).
+"""From property value to share price (andelsværdiberegning).
 
-The share price is the cooperative's equity divided by the area of the
-owner-occupied residential units (the andele):
+    Equity       = property value + liquid assets + other assets
+                   − mortgage debt − other liabilities
+    Share equity = equity − buffer
+    Share price  = share equity / owner-occupied residential area   (DKK/m²)
+    Share value  = share price × unit area                          (DKK)
 
-    Assets       = Property value + Liquid assets + Other assets
-    Liabilities  = Mortgage debt + Other liabilities
-    Equity       = Assets − Liabilities
-    Share equity = Equity − Buffer                            (DKK)
-    Share price  = Share equity / Owner-occupied residential area (DKK/m²)
-    Share value  = Share price × unit area                     (DKK)
+The mortgage debt is taken at market value (kursværdi, principal × bond
+price) or at principal; see ``HousingCooperative.debt_basis``. The buffer
+is equity the cooperative withholds as a safety margin: it stays in the
+cooperative but is not distributed to the andele.
 
-The mortgage debt is taken either at market value (kursværdi, principal ×
-bond price) or at principal (nominal value); see
-:attr:`pyabf.cooperative.HousingCooperative.debt_basis`.
-
-The *buffer* is an amount of the equity the cooperative withholds when
-setting the share price (a safety margin against a lower future valuation
-or higher debt).  It stays in the cooperative's equity but is not
-distributed to the andele.
-
-Contains:
-    DebtBasis        — "market" or "principal"
-    ShareCalculation — The balance and resulting share price
+The amounts may also be numpy arrays (one value per Monte Carlo draw).
 """
 
 from __future__ import annotations
@@ -33,25 +22,21 @@ from typing import Literal
 import pandas as pd
 
 DebtBasis = Literal["market", "principal"]
-DEBT_BASES: tuple[DebtBasis, ...] = ("market", "principal")
 
 
 @dataclass(frozen=True)
 class ShareCalculation:
-    """The balance behind a share price (andelsværdiberegning).
-
-    All amounts in DKK.
+    """The balance behind a share price. All amounts in DKK.
 
     Attributes:
         property_value: Value of the property (e.g. the valuarvurdering).
         liquid_assets: Cash and bank holdings (likvide beholdninger).
-        other_assets: Other assets (receivables, prepayments, ...).
+        other_assets: Receivables, prepayments, ...
         mortgage_debt: The loans, valued per ``debt_basis``.
-        other_liabilities: Other debt (creditors, deposits, ...).
-        owned_residential_area: Area of the owner-occupied residential
-            units (m²), the denominator of the share price.
+        other_liabilities: Creditors, deposits, ...
+        owned_residential_area: Area of the andele (m²).
         debt_basis: How ``mortgage_debt`` was valued.
-        buffer: Equity withheld from the share price (DKK, >= 0).
+        buffer: Equity withheld from the share price (>= 0).
     """
 
     property_value: float
@@ -69,12 +54,10 @@ class ShareCalculation:
 
     @property
     def total_assets(self) -> float:
-        """Property value + liquid assets + other assets."""
         return self.property_value + self.liquid_assets + self.other_assets
 
     @property
     def total_liabilities(self) -> float:
-        """Mortgage debt + other liabilities."""
         return self.mortgage_debt + self.other_liabilities
 
     @property
@@ -89,13 +72,13 @@ class ShareCalculation:
 
     @property
     def price_per_sqm(self) -> float:
-        """Share price in DKK/m²; 0.0 when there is no owned area."""
-        if self.owned_residential_area == 0:
+        """Share price (DKK/m²); 0.0 when there is no owned area."""
+        if not self.owned_residential_area:
             return 0.0
         return self.share_equity / self.owned_residential_area
 
     def share_value(self, area: float) -> float:
-        """Share value of a unit of ``area`` m² (DKK)."""
+        """Share value of a unit of ``area`` m²."""
         return self.price_per_sqm * area
 
     def to_series(self) -> pd.Series:

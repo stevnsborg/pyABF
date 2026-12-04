@@ -24,13 +24,12 @@ Run from the repository root:
 
 from __future__ import annotations
 
-import pandas as pd
-
 from pathlib import Path
 
-from pyabf import HousingCooperative, ParameterDistribution, run_monte_carlo
-
+import pandas as pd
 from tr76 import build_tr76
+
+from pyabf import HousingCooperative, ParameterDistribution, run_monte_carlo
 
 pd.set_option("display.width", 160)
 pd.set_option("display.max_columns", None)

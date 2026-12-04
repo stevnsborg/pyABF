@@ -12,6 +12,7 @@ Scanned PDFs without a text layer are marked `needs_ocr`; OCR is not run here.
 PDF metadata (author, creator) is not stored: it often names a person.
 """
 
+import contextlib
 import io
 import re
 from dataclasses import dataclass, field
@@ -129,10 +130,8 @@ def suggest_invoice_fields(text: str) -> dict:
         out["invoice_no"] = m.group(1)
     dates = []
     for m in _DATE.finditer(text):
-        try:
+        with contextlib.suppress(ValueError):
             dates.append(date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat())
-        except ValueError:
-            pass
     if dates:
         out["dates"] = sorted(set(dates))
     totals = [a for line in _TOTAL_LINE.finditer(text) for a in map(_amount, _AMOUNT.findall(line.group(0))) if a]
@@ -164,11 +163,10 @@ def analyse_pdf(data: bytes, kind: str, own_contacts: tuple[str, ...] = ()) -> P
         raise PdfRejected("The file is not a PDF.")
     try:
         reader = PdfReader(io.BytesIO(data), strict=False)
-        if reader.is_encrypted:
-            # An empty user password still lets us read it; a real password does not.
-            if not reader.decrypt(""):
-                raise PdfRejected("The PDF is password-protected. Upload a copy without a password, "
-                                  "so its contents can be checked for personal data.")
+        # An empty user password still lets us read it; a real password does not.
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise PdfRejected("The PDF is password-protected. Upload a copy without a password, "
+                              "so its contents can be checked for personal data.")
         pages = len(reader.pages)
         parts, length = [], 0
         for page in reader.pages:

@@ -1,5 +1,4 @@
-"""
-formatting.py — Number, money and date formatting for documents.
+"""Number, money and date formatting for documents.
 
 Danish documents use ``.`` as the thousands separator and ``,`` as the
 decimal mark (``1.234,50 kr.``); English ones the reverse

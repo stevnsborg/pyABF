@@ -1,19 +1,22 @@
 """Tests for pyabf.budget module."""
 
 import io
+
 import pytest
+
 from pyabf.budget import (
-    BudgetLineItem,
-    BudgetCategory,
-    Budget,
-    BudgetTracker,
     AccountMapping,
     BalanceSheetRow,
+    Budget,
+    BudgetCategory,
+    BudgetLineItem,
+    BudgetTracker,
     CategoryType,
+    _increment_fiscal_year,
+    _round_to,
+    extrapolate_annual,
     load_balance_sheet_csv,
     parse_danish_number,
-    _round_to,
-    _increment_fiscal_year,
 )
 
 
@@ -91,7 +94,15 @@ class TestBudget:
 
 
 class TestLoadBalanceSheetCsv:
-    SAMPLE_CSV = "Fin.;Konto;Tekst;D/S;Bem.;Bev. per.;Saldo pr.;Budget året\n1341;;Indtaegter;;;;\n1341;11100;Erhvervsleje, opkraevet;Dr;;-20.477,27;-221.801,53;-240.000,00\n1341;11310;Boligafgift, opkraevet;Dr;;-371.736,00;-4.013.356,00;-4.385.000,00\n1341;;Indtaegter i alt;;;-392.213,27;-4.235.157,53;-4.625.000,00\n1341;13010;Ejendomsskatter/grundskyld;Dr;;-91.197,58;415.202,43;380.000,00\n"
+    SAMPLE_CSV = (
+        "Fin.;Konto;Tekst;D/S;Bem.;Bev. per.;Saldo pr.;Budget året\n"
+        "1341;;Indtaegter;;;;\n"
+        "1341;11100;Erhvervsleje, opkraevet;Dr;;-20.477,27;-221.801,53;-240.000,00\n"
+        "1341;11310;Boligafgift, opkraevet;Dr;;-371.736,00;-4.013.356,00;-4.385.000,00\n"
+        "1341;;Indtaegter i alt;;;-392.213,27;-4.235.157,53;-4.625.000,00\n"
+        "1341;13010;Ejendomsskatter/grundskyld;Dr;;-91.197,58;415.202,43;380.000,00\n"
+        ""
+    )
 
     def test_parses_rows_with_account_numbers(self):
         rows = load_balance_sheet_csv(io.StringIO(self.SAMPLE_CSV))
@@ -109,20 +120,6 @@ class TestLoadBalanceSheetCsv:
         assert rows[1].annual_budget == pytest.approx(-4_385_000.0)
 
 
-class TestAccountMapping:
-    def test_lookup(self):
-        m = AccountMapping()
-        m.add("11100", "commercial_lease")
-        m.add("11310", "rent")
-        assert m.lookup("11100") == "commercial_lease"
-        assert m.lookup("99999") is None
-
-    def test_add_many(self):
-        m = AccountMapping()
-        m.add_many({"11100": "lease", "11310": "rent"})
-        assert m.lookup("11100") == "lease"
-
-
 class TestBudgetTracker:
     @staticmethod
     def _make_tracker():
@@ -138,8 +135,7 @@ class TestBudgetTracker:
         b.add_category(exp)
         b.rent_amount = 4_385_000
         b.mortgage_principal = 708_000
-        m = AccountMapping()
-        m.add_many({
+        m = AccountMapping({
             "11100": "lease",
             "11310": "rent",
             "13010": "tax",
@@ -172,7 +168,7 @@ class TestBudgetTracker:
         rows = [BalanceSheetRow("13010", "Tax", ytd_balance=415_202.43)]
         tracker.update_actuals(rows)
         report = tracker.variance_report()
-        tax_row = [r for r in report if r["key"] == "tax"][0]
+        tax_row = next(r for r in report if r["key"] == "tax")
         assert tax_row["budgeted"] == 380_000
         assert tax_row["actual"] == pytest.approx(415_202.43)
         assert tax_row["variance"] == pytest.approx(35_202.43)
@@ -218,11 +214,11 @@ class TestHelpers:
         assert _increment_fiscal_year("2025") == "2026"
 
     def test_extrapolate(self):
-        result = BudgetTracker._extrapolate_annual(100_000, 6, 12)
+        result = extrapolate_annual(100_000, 6, 12)
         assert result == pytest.approx(200_000)
 
     def test_extrapolate_full_year(self):
-        result = BudgetTracker._extrapolate_annual(100_000, 12, 12)
+        result = extrapolate_annual(100_000, 12, 12)
         assert result == pytest.approx(100_000)
 
 

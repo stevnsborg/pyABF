@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
@@ -28,7 +28,7 @@ class _Base(BaseModel):
 def partial(model: type[BaseModel], name: str) -> type[BaseModel]:
     """PATCH body: every field of `model` optional, no defaults applied."""
     fields: dict[str, Any] = {
-        k: (Optional[f.annotation], None) for k, f in model.model_fields.items()
+        k: (f.annotation | None, None) for k, f in model.model_fields.items()
     }
     return create_model(name, __base__=_Base, **fields)
 
@@ -396,7 +396,7 @@ class InvoiceIn(_Base):
     @model_validator(mode="after")
     def _lines_balance(self):
         """Checked here when every VAT amount is given, else after the defaults are filled in."""
-        if self.lines and self.vat_amount is not None and all(l.vat_amount is not None for l in self.lines):
+        if self.lines and self.vat_amount is not None and all(line.vat_amount is not None for line in self.lines):
             self.check_balance()
         return self
 
@@ -406,13 +406,13 @@ class InvoiceIn(_Base):
             if line.vat_amount is None:
                 line.vat_amount = vat_of(line.amount_excl_vat, rate)
         if self.vat_amount is None:
-            self.vat_amount = (sum((l.vat_amount for l in self.lines), Decimal(0)) if self.lines
+            self.vat_amount = (sum((line.vat_amount for line in self.lines), Decimal(0)) if self.lines
                                else vat_of(self.amount_excl_vat, rate))
         self.check_balance()
 
     def check_balance(self) -> None:
         if self.lines:
-            total = sum((l.amount_excl_vat + l.vat_amount for l in self.lines), Decimal(0))
+            total = sum((line.amount_excl_vat + line.vat_amount for line in self.lines), Decimal(0))
             if total != self.amount_excl_vat + self.vat_amount:
                 raise ValueError(f"invoice lines sum to {total}, header total is "
                                  f"{self.amount_excl_vat + self.vat_amount}")

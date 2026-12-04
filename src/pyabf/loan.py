@@ -1,19 +1,9 @@
-"""
-loan.py — Mortgage loan modeling for Danish housing cooperatives.
+"""Mortgage loans: annuity loans with interest-only periods, contribution and bond price.
 
-Supports annuity loans with:
-  - Interest-only periods (afdragsfrihed)
-  - Contribution rates (bidragssats), charged on the outstanding balance
-    together with the interest
-  - Bond price valuation (kursværdi / market value of remaining debt)
-
-The loan is modelled from "now": ``principal`` is the balance at the start
-of the schedule and ``term_years`` / ``interest_only_years`` are the
-*remaining* periods. For an existing loan, pass the current outstanding
-balance and remaining term.
-
-Contains:
-    Loan — Class for modeling a mortgage loan
+A loan is modelled from "now": ``principal`` is the balance at the start of
+the schedule and ``term_years`` / ``interest_only_years`` are the remaining
+periods. For an existing loan, pass the outstanding balance and remaining
+term.
 """
 
 from __future__ import annotations
@@ -25,25 +15,22 @@ import pandas as pd
 
 @dataclass
 class Loan:
-    """A mortgage loan held by a housing cooperative.
+    """A mortgage loan.
 
     Attributes:
-        name: Descriptive name for the loan (e.g. 'Loan 15')
-        loan_type: Free-text label (e.g. 'fixed', 'variable'). Informational
-            only; it does not change the calculation.
-        principal: Outstanding balance at the start of the schedule (DKK)
-        interest_rate: Annual nominal interest rate (e.g. 0.015 = 1.5%)
-        contribution_rate: Annual contribution rate to the mortgage lender (e.g. 0.004)
-        term_years: Remaining term in years (may be fractional, e.g. 24.25)
-        interest_only_years: Number of interest-only years at the start of
-            the schedule (default 0). Equal to ``term_years`` for a loan
-            that is interest-only for its whole life.
-        payments_per_year: Number of payment periods per year (default 4 = quarterly)
-        bond_price: Bond price in percent (e.g. 80.0 = price of 80)
+        name: Name of the loan (e.g. ``"Loan 15"``).
+        loan_type: Free-text label; does not change the calculation.
+        principal: Outstanding balance at the start of the schedule (DKK).
+        interest_rate: Annual nominal interest rate (0.015 = 1.5 %).
+        contribution_rate: Annual contribution rate (bidragssats), charged
+            on the balance with the interest.
+        term_years: Remaining term in years (may be fractional).
+        interest_only_years: Interest-only years at the start
+            (afdragsfrihed); up to ``term_years``.
+        payments_per_year: Payment periods per year (4 = quarterly).
+        bond_price: Bond price in percent (kurs; 80.0 = 80).
 
-    Note:
-        The ``interest`` column of :meth:`payment_schedule` includes the
-        contribution (bidrag), since both are charged on the balance.
+    The ``interest`` column of the schedules includes the contribution.
     """
 
     name: str
@@ -66,130 +53,86 @@ class Loan:
 
     @property
     def effective_period_rate(self) -> float:
-        """Effective interest rate per period (interest + contribution divided by periods)."""
+        """(Interest + contribution) per period."""
         return (self.interest_rate + self.contribution_rate) / self.payments_per_year
 
     @property
     def total_periods(self) -> int:
-        """Total number of payment periods."""
         return round(self.term_years * self.payments_per_year)
 
     @property
     def interest_only_periods(self) -> int:
-        """Number of periods in the interest-only phase."""
         return round(self.interest_only_years * self.payments_per_year)
 
     @property
-    def market_value(self) -> float:
-        """Market value (kursværdi) of the current principal at ``bond_price``."""
-        return self.principal * self.bond_price / 100
-
-    @staticmethod
-    def _compute_annuity_payment(amount: float, rate: float, periods: int) -> float:
-        """Compute the fixed annuity payment.
-
-        Args:
-            amount: Outstanding balance / principal
-            rate: Interest rate per period
-            periods: Number of remaining periods
-
-        Returns:
-            The fixed period payment (DKK)
-        """
-        if rate == 0:
-            return amount / periods if periods > 0 else 0.0
-        return amount * (rate * (1 + rate) ** periods) / ((1 + rate) ** periods - 1)
-
-    @property
     def amortizing_periods(self) -> int:
-        """Number of periods in the amortizing (annuity) phase."""
         return max(0, self.total_periods - self.interest_only_periods)
 
     @property
-    def annuity_payment(self) -> float:
-        """Fixed payment per period (ydelse) during the amortizing phase.
+    def market_value(self) -> float:
+        """Market value (kursværdi) of the principal at ``bond_price``."""
+        return self.principal * self.bond_price / 100
 
-        Includes interest, contribution and principal.  Since the balance
-        is unchanged during the interest-only phase, the annuity is
-        computed on the full principal.  Returns 0.0 for a loan that is
-        interest-only for its whole term.
+    @property
+    def annuity_payment(self) -> float:
+        """Fixed payment per period (ydelse) in the amortizing phase.
+
+        Computed on the full principal, which is unchanged during the
+        interest-only phase; 0.0 for a loan that never amortizes.
         """
-        if self.amortizing_periods == 0:
+        n, r = self.amortizing_periods, self.effective_period_rate
+        if n == 0:
             return 0.0
-        return self._compute_annuity_payment(
-            self.principal, self.effective_period_rate, self.amortizing_periods
-        )
+        if r == 0:
+            return self.principal / n
+        return self.principal * r / (1 - (1 + r) ** -n)
 
     def payment_schedule(self) -> pd.DataFrame:
-        """Generate a detailed payment schedule for the full loan term.
+        """Payment schedule, one row per period.
 
-        During the interest-only phase only interest (incl. contribution) is
-        paid.  Afterwards the loan is repaid as an annuity: the total
-        payment is constant (``annuity_payment``) and the principal part
-        grows as the interest part shrinks, so the balance reaches zero at
-        the end of the term.
+        Interest only in the interest-only phase, then a constant annuity;
+        the last period clears any rounding residue.
 
         Returns:
-            DataFrame with columns:
-                loan, period, opening_balance, interest, principal_payment,
-                total_payment, closing_balance, bond_price, market_value
+            DataFrame with the columns ``loan``, ``period``,
+            ``opening_balance``, ``interest``, ``principal_payment``,
+            ``total_payment``, ``closing_balance``, ``bond_price`` and
+            ``market_value``.
         """
-        balance = self.principal
-        annuity = self.annuity_payment
-        rate = self.effective_period_rate
-
-        schedule = []
-
+        balance, annuity, rate = self.principal, self.annuity_payment, self.effective_period_rate
+        rows = []
         for period in range(1, self.total_periods + 1):
-            opening_balance = balance
-            interest = opening_balance * rate
-
+            interest = balance * rate
             if period <= self.interest_only_periods:
-                period_principal = 0.0
-                total_payment = interest
+                repaid = 0.0
+            elif period == self.total_periods:
+                repaid = balance
             else:
-                # Last period clears any rounding residue
-                if period == self.total_periods:
-                    period_principal = balance
-                else:
-                    period_principal = min(annuity - interest, balance)
-                total_payment = interest + period_principal
-
-            balance -= period_principal
-            balance = max(balance, 0.0)
-
-            mv = balance * self.bond_price / 100
-
-            schedule.append({
-                "loan": self.name,
-                "period": period,
-                "opening_balance": opening_balance,
-                "interest": interest,
-                "principal_payment": period_principal,
-                "total_payment": total_payment,
-                "closing_balance": balance,
-                "bond_price": self.bond_price,
-                "market_value": mv,
-            })
-
-        return pd.DataFrame(schedule)
+                repaid = min(annuity - interest, balance)
+            rows.append((period, balance, interest, repaid, interest + repaid, balance - repaid))
+            balance -= repaid
+        df = pd.DataFrame(rows, columns=["period", "opening_balance", "interest",
+                                         "principal_payment", "total_payment",
+                                         "closing_balance"])
+        df.insert(0, "loan", self.name)
+        df["bond_price"] = self.bond_price
+        df["market_value"] = df["closing_balance"] * self.bond_price / 100
+        return df
 
     def annual_schedule(self) -> pd.DataFrame:
-        """Payment schedule aggregated per year.
+        """The payment schedule summed per year (balances at year end).
 
-        Year 1 covers periods 1..payments_per_year, and so on. A final
-        partial year (fractional ``term_years``) is included as its own row.
+        Year 1 is periods ``1..payments_per_year``; a fractional last year
+        is its own row.
 
         Returns:
-            DataFrame with columns:
-                loan, year, interest, principal_payment, total_payment,
-                closing_balance, market_value
+            DataFrame with the columns ``loan``, ``year``, ``interest``,
+            ``principal_payment``, ``total_payment``, ``closing_balance``
+            and ``market_value``.
         """
-        schedule = self.payment_schedule()
-        if schedule.empty:
-            return schedule
-        schedule["year"] = (schedule["period"] - 1) // self.payments_per_year + 1
-        annual = schedule.groupby("year", as_index=False).agg(
+        df = self.payment_schedule()
+        df["year"] = (df["period"] - 1) // self.payments_per_year + 1
+        annual = df.groupby("year", as_index=False).agg(
             interest=("interest", "sum"),
             principal_payment=("principal_payment", "sum"),
             total_payment=("total_payment", "sum"),
@@ -199,46 +142,36 @@ class Loan:
         annual.insert(0, "loan", self.name)
         return annual
 
+    def first_year(self) -> pd.Series:
+        """The first year's row of :meth:`annual_schedule` (zeros if none)."""
+        annual = self.annual_schedule()
+        if annual.empty:
+            return pd.Series(0.0, index=annual.columns[2:])
+        return annual.iloc[0]
+
     def balance_after_years(self, years: int) -> float:
-        """Remaining balance after a given number of years.
-
-        Args:
-            years: Number of years from loan start
-
-        Returns:
-            Remaining balance in DKK
+        """Outstanding balance after ``years`` whole years (DKK).
 
         Raises:
-            ValueError: If years is negative or outside the loan term
+            ValueError: If ``years`` is negative or beyond the term.
         """
         if years < 0:
             raise ValueError("years must be >= 0.")
         if years == 0:
             return self.principal
-
-        schedule = self.payment_schedule()
-        target_period = years * self.payments_per_year
-        if target_period > len(schedule):
-            raise ValueError(
-                f"Year {years} is outside the loan term ({self.term_years} years)."
-            )
-        return float(schedule.iloc[target_period - 1]["closing_balance"])
+        period = years * self.payments_per_year
+        if period > self.total_periods:
+            raise ValueError(f"Year {years} is outside the loan term ({self.term_years} years).")
+        return float(self.payment_schedule()["closing_balance"].iloc[period - 1])
 
     def market_value_after_years(self, years: int) -> float:
-        """Market value of the remaining debt after a given number of years.
-
-        Args:
-            years: Number of years from loan start
-
-        Returns:
-            Market value in DKK
-        """
+        """Market value of the balance after ``years`` years (DKK)."""
         return self.balance_after_years(years) * self.bond_price / 100
 
     def total_interest(self) -> float:
-        """Total interest (including contribution) paid over the full loan term."""
+        """Interest (incl. contribution) over the whole term (DKK)."""
         return float(self.payment_schedule()["interest"].sum())
 
     def total_payments(self) -> float:
-        """Total payments (interest + principal) over the full loan term."""
+        """Interest plus repayments over the whole term (DKK)."""
         return float(self.payment_schedule()["total_payment"].sum())

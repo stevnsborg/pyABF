@@ -124,7 +124,8 @@ def test_active_content_is_quarantined(client, env, upload):
 
 
 def test_owner_sees_only_own_documents(client, env, upload):
-    mine = ok(upload(env["a"], "photo", "Bathroom before renovation", ["foto badevaerelse"], party_id=env["owner"]), 201)
+    mine = ok(upload(env["a"], "photo", "Bathroom before renovation", ["foto badevaerelse"],
+                     party_id=env["owner"]), 201)
     theirs = ok(upload(env["a"], "photo", "Balcony", ["foto altan"], party_id=env["other_owner"]), 201)
     bylaws = ok(upload(env["a"], "bylaws", "Vedtaegter 2024", ["Vedtaegter for ejerforeningen"]), 201)
     me = actor("owner", party=env["owner"])

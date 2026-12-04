@@ -1,5 +1,4 @@
-"""
-project.py — Building projects with a budget paid over a period.
+"""Building projects with a budget paid in equal monthly amounts.
 
 A project (e.g. new windows, a roof or a courtyard) has a total budget and
 a duration in months. The cost is paid linearly: the same amount each
@@ -9,9 +8,6 @@ A given fraction of the cost counts as an improvement (forbedring). That
 part is added to the improvement allowances (forbedringstillæg) in the
 valuation, one :class:`~pyabf.valuation.ImprovementAllowance` per calendar
 year with the amount paid that year.
-
-Contains:
-    ProjectPlan — A project's budget, duration and improvement fraction
 """
 
 from __future__ import annotations
@@ -20,6 +16,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from ._validation import check_range
 from .valuation import ImprovementAllowance, ValuationAssumptions
 
 
@@ -57,14 +54,10 @@ class ProjectPlan:
     yield_rate: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.budget < 0:
-            raise ValueError("budget must not be negative.")
-        if self.duration_months <= 0:
-            raise ValueError("duration_months must be positive.")
-        if not 1 <= self.start_month <= 12:
-            raise ValueError("start_month must be between 1 and 12.")
-        if not 0.0 <= self.improvement_fraction <= 1.0:
-            raise ValueError("improvement_fraction must be between 0 and 1.")
+        check_range("budget", self.budget, 0)
+        check_range("duration_months", self.duration_months, 1)
+        check_range("start_month", self.start_month, 1, 12)
+        check_range("improvement_fraction", self.improvement_fraction, 0, 1)
 
     @property
     def monthly_payment(self) -> float:
@@ -76,15 +69,20 @@ class ProjectPlan:
         """Part of the budget that counts as an improvement (DKK)."""
         return self.budget * self.improvement_fraction
 
+    def _year_month(self, i: int) -> tuple[int, int]:
+        """Calendar year and month of payment ``i`` (0-based)."""
+        years, month = divmod(self.start_month - 1 + i, 12)
+        return self.start_year + years, month + 1
+
     @property
     def end_year(self) -> int:
         """Calendar year of the last payment."""
-        return self.start_year + (self.start_month - 1 + self.duration_months - 1) // 12
+        return self._year_month(self.duration_months - 1)[0]
 
     @property
     def end_month(self) -> int:
         """Month (1–12) of the last payment."""
-        return (self.start_month - 1 + self.duration_months - 1) % 12 + 1
+        return self._year_month(self.duration_months - 1)[1]
 
     def payment_schedule(self) -> pd.DataFrame:
         """Monthly payment schedule.
@@ -94,17 +92,11 @@ class ProjectPlan:
             ``month``, ``payment``, ``improvement`` (the improvement part of
             the payment) and ``cumulative_paid``.
         """
-        rows = []
-        for i in range(self.duration_months):
-            offset = self.start_month - 1 + i
-            rows.append({
-                "year": self.start_year + offset // 12,
-                "month": offset % 12 + 1,
-                "payment": self.monthly_payment,
-                "improvement": self.monthly_payment * self.improvement_fraction,
-                "cumulative_paid": self.monthly_payment * (i + 1),
-            })
-        return pd.DataFrame(rows)
+        pay = self.monthly_payment
+        return pd.DataFrame(
+            [(*self._year_month(i), pay, pay * self.improvement_fraction, pay * (i + 1))
+             for i in range(self.duration_months)],
+            columns=["year", "month", "payment", "improvement", "cumulative_paid"])
 
     def annual_payments(self) -> pd.DataFrame:
         """Payments summed per calendar year.
@@ -113,8 +105,7 @@ class ProjectPlan:
             DataFrame indexed by ``year`` with the columns ``months``,
             ``payment`` and ``improvement``.
         """
-        schedule = self.payment_schedule()
-        return schedule.groupby("year").agg(
+        return self.payment_schedule().groupby("year").agg(
             months=("month", "size"),
             payment=("payment", "sum"),
             improvement=("improvement", "sum"),

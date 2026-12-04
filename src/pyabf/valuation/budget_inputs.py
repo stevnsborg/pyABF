@@ -1,5 +1,4 @@
-"""
-budget_inputs.py — Take DCF valuation inputs from a budget.
+"""DCF valuation inputs (operating costs, commercial rent) taken from a budget.
 
 Instead of typing the operating costs and the commercial rent into
 :class:`~pyabf.valuation.ValuationAssumptions`, they can be computed from
@@ -17,9 +16,6 @@ assumptions, and explicit overrides always win over the budget.
 
 Budget amounts follow the bookkeeping sign convention (expenses positive,
 income negative); the valuation parameters are positive amounts.
-
-Contains:
-    BudgetValuationMapping — Budget lines → valuation parameters
 """
 
 from __future__ import annotations
@@ -28,20 +24,16 @@ import copy
 from dataclasses import dataclass, field, fields
 from typing import Literal
 
-from ..budget import Budget, BudgetTracker, CategoryType
-from .assumptions import OperatingCostAssumptions, ValuationAssumptions
+from .._validation import check_choice, check_range
+from ..budget import Budget, CategoryType, extrapolate_annual
+from .assumptions import (
+    OPERATING_AMOUNT_FIELDS,
+    OperatingCostAssumptions,
+    ValuationAssumptions,
+)
 
 BudgetBasis = Literal["budgeted", "actual", "extrapolated"]
-BUDGET_BASES: tuple[str, ...] = ("budgeted", "actual", "extrapolated")
-
-#: Operating-cost fields that are annual DKK amounts and can be taken from
-#: budget lines (the per-m² fields, ``other`` and the total cannot).
-OPERATING_AMOUNT_FIELDS: tuple[str, ...] = tuple(
-    f.name for f in fields(OperatingCostAssumptions)
-    if f.name not in ("exterior_maintenance_per_sqm",
-                      "interior_maintenance_per_sqm",
-                      "other", "total_operating_cost")
-)
+_OPERATING_FIELDS = {f.name for f in fields(OperatingCostAssumptions)}
 
 
 @dataclass
@@ -83,20 +75,13 @@ class BudgetValuationMapping:
     months_elapsed: int = 12
 
     def __post_init__(self) -> None:
-        if self.basis not in BUDGET_BASES:
-            raise ValueError(
-                f"basis must be one of {BUDGET_BASES}, got {self.basis!r}.")
-        if not 1 <= self.months_elapsed <= 12:
-            raise ValueError("months_elapsed must be between 1 and 12.")
+        check_choice("basis", self.basis, BudgetBasis)
+        check_range("months_elapsed", self.months_elapsed, 1, 12)
         for target in self.operating.values():
-            if target in ("exterior_maintenance_per_sqm",
-                          "interior_maintenance_per_sqm",
-                          "other", "total_operating_cost"):
+            if target in _OPERATING_FIELDS and target not in OPERATING_AMOUNT_FIELDS:
                 raise ValueError(
                     f"{target!r} cannot be taken from a budget line; pass it "
                     "as an override instead.")
-
-    # ------------------------------------------------------------------
 
     def amount(self, budget: Budget, item_key: str) -> float:
         """A budget line's amount on the chosen basis (budget sign).
@@ -112,7 +97,7 @@ class BudgetValuationMapping:
             return item.budgeted
         if self.basis == "actual":
             return item.actual
-        return BudgetTracker._extrapolate_annual(item.actual, self.months_elapsed)
+        return extrapolate_annual(item.actual, self.months_elapsed)
 
     def operating_costs(
         self, budget: Budget, **overrides: float | dict[str, float] | None
@@ -149,7 +134,7 @@ class BudgetValuationMapping:
                         other[name] = (other.get(name, 0.0)
                                        + self.amount(budget, item.key))
 
-        unknown = set(overrides) - {f.name for f in fields(OperatingCostAssumptions)}
+        unknown = set(overrides) - _OPERATING_FIELDS
         if unknown:
             raise TypeError(f"Unknown operating-cost fields: {sorted(unknown)}")
         return OperatingCostAssumptions(**{"other": other, **values, **overrides})

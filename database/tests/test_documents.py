@@ -1,9 +1,7 @@
 """Document generation from the database (db/migrations/0002_documents.sql + /documents)."""
 
-from decimal import Decimal
 
 import pytest
-
 
 docs = pytest.importorskip("pyabf.documents")
 
@@ -154,7 +152,7 @@ def test_owner_invoice_prefill_issue_and_rerender(client, world):
     assert "[[tildeles ved udstedelse]]" in md and "reg.nr. 1234, konto 0012345678" in md
     charge = ok(client.get(f"/charges/{draft['sources']['charge_ids'][0]}"))
     assert "Moms 25 %" in md and charge["vat_amount"] in md.replace(".", "").replace(",", ".")
-    assert f"**Til betaling** | **" in md
+    assert "**Til betaling** | **" in md
 
     inv = ok(client.post("/owner-invoices/issue", json=body), 201)
     assert inv["invoice_no"] == "2026-001" and len(inv["charges"]) == 1

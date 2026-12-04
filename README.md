@@ -18,11 +18,24 @@ pip install -e ".[plot]"   # optional: matplotlib for pyabf.plotting
 pip install -e ".[docs]"   # optional: documents (Jinja2, Markdown, WeasyPrint for PDF)
 ```
 
-Run the tests (including the examples in this README):
+## Development
 
 ```bash
-pytest
+pip install -e ".[dev,docs]"
+ruff check .                         # lint (config in pyproject.toml)
+coverage run -m pytest && coverage report   # tests, the README examples, ≥ 99 % coverage
 ```
+
+The database tests need a PostgreSQL superuser connection:
+
+```bash
+pip install -r database/requirements.txt
+cd database && TEST_ADMIN_URL=postgresql://postgres:postgres@localhost:5432/postgres pytest
+```
+
+CI (`.github/workflows/ci.yml`) runs all three on every push. See
+[CHANGELOG.md](CHANGELOG.md) for changes between versions and
+[AUDIT.md](AUDIT.md) for the code audit behind 0.2.0.
 
 ## Modules
 
@@ -34,8 +47,8 @@ pytest
 | `pyabf.plotting` | Monte Carlo charts: share-value ranges per andel, cumulative curves (needs matplotlib) |
 | `pyabf.loan` | `Loan`: annuity loans with interest-only periods, contribution rate and bond price |
 | `pyabf.accounting` | `AccountEntry`, `AnnualReport`, `DEFAULT_NOTES` |
-| `pyabf.budget` | `Budget`, `BudgetTracker`, `AccountMapping`, balance-sheet CSV import |
-| `pyabf.tax` | `compute_property_tax`: grundskyld under the 2024+ transition rules |
+| `pyabf.budget` | `Budget`, `BudgetTracker`, `AccountMapping`, balance-sheet CSV import, `extrapolate_annual` |
+| `pyabf.tax` | `compute_property_tax`, `project_property_tax`: grundskyld under the 2024+ transition rules |
 | `pyabf.valuation` | `ValuationAssumptions`, `DCFModel`, `run_sensitivity`, `run_monte_carlo`, `ValuationReport`, `BudgetValuationMapping` |
 | `pyabf.project` | `ProjectPlan`: a project budget paid monthly over its duration; a share of it is added to the valuation's improvements |
 | `pyabf.financing` | `ProjectFinancing`: pay a project from a loan, a construction credit, liquid assets or a mix, with deposit interest; the credit is refinanced by a loan or paid from the bank at the end |
@@ -146,6 +159,15 @@ negative. The mapping from account numbers to budget lines is up to you.
 
 The rule parameters (first year 2024, 2.8 % first-year increase, 4.75 %
 annual cap, 20 % discount) are keyword arguments you can override.
+`project_property_tax` gives the same for a range of years:
+
+```python
+>>> from pyabf import project_property_tax
+>>> table = project_property_tax(20_000_000, 200_000, 0.026, start_year=2025, end_year=2027)
+>>> list(table.columns), round(table.loc[2026, "tax"])
+(['tax', 'increase'], 245120)
+
+```
 
 ### DCF valuation
 

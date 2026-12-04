@@ -1,14 +1,16 @@
 """Tests for pyabf.cooperative and pyabf.accounting modules."""
 
 import pytest
+
 from pyabf import (
-    HousingCooperative,
-    CooperativeUnit,
-    CommercialUnit,
-    Loan,
     AccountEntry,
     AnnualReport,
     Budget,
+    CommercialUnit,
+    CooperativeUnit,
+    HousingCooperative,
+    Loan,
+    project_property_tax,
 )
 
 
@@ -34,7 +36,7 @@ class TestHousingCooperative:
         assert coop.total_annual_income == 60 * 600 + 40 * 900 + 50_000
 
     def test_rate_changes_propagate(self, coop):
-        coop.set_owned_rate(700)
+        coop.set_rates(owned=700)
         assert coop.owned_annual_income == 60 * 700
 
     def test_add_unit_gets_rate(self, coop):
@@ -60,16 +62,16 @@ class TestHousingCooperative:
         assert coop.create_budget_tracker("2025").budget.fiscal_year == "2025"
 
     def test_property_tax_projection(self, coop):
-        rows = coop.project_property_tax(20_000_000, 200_000, 0.026, 2024, 2026)
-        assert [r["year"] for r in rows] == [2024, 2025, 2026]
+        table = project_property_tax(20_000_000, 200_000, 0.026, 2024, 2026)
+        assert list(table.index) == [2024, 2025, 2026]
 
 
 class TestAnnualReport:
     def test_default_layout(self):
         report = AnnualReport.from_defaults(2025)
         assert len(report.notes) == 10
-        report.find_note("01").add_item("rent", 1_000)
-        report.find_note("06").add_item("roof", 300)
+        report.find_note("01").items["rent"] = 1_000
+        report.find_note("06").items["roof"] = 300
         assert report.result == 700
 
     def test_custom_layout(self):

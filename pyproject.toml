@@ -33,7 +33,7 @@ Homepage = "https://github.com/stevnsborg/pyABF"
 Issues = "https://github.com/stevnsborg/pyABF/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "jinja2>=3.1", "markdown>=3.5"]
+dev = ["pytest>=8", "coverage>=7.5", "ruff>=0.6", "jinja2>=3.1", "markdown>=3.5", "matplotlib>=3.8"]
 plot = ["matplotlib>=3.8"]
 docs = ["jinja2>=3.1", "markdown>=3.5", "weasyprint>=62"]
 pdf = ["weasyprint>=62"]
@@ -54,3 +54,28 @@ where = ["src"]
 testpaths = ["tests", "README.md"]
 addopts = "--doctest-glob=README.md"
 pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["*.ipynb", "database/docs/data-model*.html"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = [
+  "B008",    # FastAPI dependencies are function calls in defaults
+  "RUF001", "RUF002", "RUF003",  # Danish text and typographic characters are intended
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pyabf", "app"]
+
+[tool.coverage.run]
+source = ["src/pyabf"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 99
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "if __name__ == .__main__.:"]

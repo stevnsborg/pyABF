@@ -1,5 +1,4 @@
-"""
-render.py — Templates → Markdown → HTML → PDF.
+"""Templates → Markdown → HTML → PDF.
 
 The pipeline is the same for every document type:
 
@@ -38,8 +37,7 @@ except ImportError as exc:  # pragma: no cover
 
 from markupsafe import Markup
 
-from .formatting import (format_date, format_money, format_number,
-                         format_time)
+from .formatting import format_date, format_money, format_number, format_time
 from .style import HouseStyle
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -51,9 +49,16 @@ _MARKED_BLOCK = re.compile(
 _H1 = re.compile(r"^#\s+(.+)$", re.M)
 
 
-# ----------------------------------------------------------------------
-# Jinja environment
-# ----------------------------------------------------------------------
+
+def _existing_file(value: str | Path, suffix: str = "") -> Path | None:
+    """``value`` as a path if it names an existing file (ending in ``suffix``), else ``None``."""
+    if isinstance(value, str) and ("\n" in value or not value.endswith(suffix)):
+        return None
+    try:
+        return Path(value) if Path(value).is_file() else None
+    except OSError:  # e.g. text too long to be a file name
+        return None
+
 
 def _cell(value: Any) -> str:
     """Make a value safe for a Markdown table cell."""
@@ -125,22 +130,18 @@ def _base_context(style: HouseStyle) -> dict[str, Any]:
     }
 
 
-# ----------------------------------------------------------------------
-# Markdown
-# ----------------------------------------------------------------------
 
 def render_markdown(document: Any, style: HouseStyle | None = None) -> str:
     """Render a document (see :mod:`.models`) to Markdown."""
     style = style or HouseStyle()
-    env = _environment(style)
-    template = env.get_template(f"{document.kind}.md.j2")
-    ctx = _base_context(style)
-    ctx.update({f.name: getattr(document, f.name)
-                for f in dataclasses.fields(document)})
-    ctx["doc"] = document
-    ctx.update(document.context(style))
-    ctx["signature"] = (getattr(document, "signature", None)
-                        or style.signature or style.t["board"])
+    ctx = {
+        **_base_context(style),
+        **{f.name: getattr(document, f.name) for f in dataclasses.fields(document)},
+        "doc": document,
+        **document.context(style),
+    }
+    ctx["signature"] = getattr(document, "signature", None) or style.signature or style.t["board"]
+    template = _environment(style).get_template(f"{document.kind}.md.j2")
     return _tidy(template.render(ctx))
 
 
@@ -156,17 +157,13 @@ def render_template(template: str | Path, data: dict[str, Any],
     """
     style = style or HouseStyle()
     env = _environment(style)
-    path = Path(template) if not str(template).lstrip().startswith(("{", "#", "<")) \
-        and "\n" not in str(template) else None
-    if path is not None and path.is_file():
-        env.loader = jinja2.ChoiceLoader(
-            [jinja2.FileSystemLoader(str(path.parent)), env.loader])
+    path = _existing_file(template)
+    if path is not None:
+        env.loader = jinja2.ChoiceLoader([jinja2.FileSystemLoader(str(path.parent)), env.loader])
         tpl = env.get_template(path.name)
     else:
         tpl = env.from_string(str(template))
-    ctx = _base_context(style)
-    ctx.update(data)
-    return _tidy(tpl.render(ctx))
+    return _tidy(tpl.render({**_base_context(style), **data}))
 
 
 def _tidy(text: str) -> str:
@@ -176,9 +173,6 @@ def _tidy(text: str) -> str:
     return text.strip() + "\n"
 
 
-# ----------------------------------------------------------------------
-# HTML
-# ----------------------------------------------------------------------
 
 def _markdown_to_body(md_text: str) -> str:
     try:
@@ -237,8 +231,7 @@ def markdown_to_html(md_text: str, style: HouseStyle | None = None,
         css=Markup(css),
         logo_uri=logo.resolve().as_uri() if logo is not None else None,
         footer_css=Markup(_css_string(style.footer_line)),
-        page_css=Markup(
-            _css_string(f"{style.t['page']} ")),
+        page_css=Markup(_css_string(f"{style.t['page']} ")),
         of_css=Markup(_css_string(f" {style.t['of']} ")),
         primary_tint=_tint(style.primary_color, 0.92),
         accent_tint=_tint(style.accent_color, 0.90),
@@ -246,9 +239,6 @@ def markdown_to_html(md_text: str, style: HouseStyle | None = None,
     return env.get_template("base.html.j2").render(ctx)
 
 
-# ----------------------------------------------------------------------
-# PDF
-# ----------------------------------------------------------------------
 
 PDF_BACKENDS = ("auto", "weasyprint", "chromium")
 
@@ -323,10 +313,7 @@ def markdown_to_pdf(markdown_or_path: str | Path, pdf_path: str | Path,
     This is the function to use after a rendered Markdown file has been
     reviewed or edited by hand.
     """
-    text = str(markdown_or_path)
-    base_url = None
-    if "\n" not in text and text.endswith(".md") and Path(text).is_file():
-        base_url = str(Path(text).resolve().parent)
-        text = Path(text).read_text(encoding="utf-8")
-    html = markdown_to_html(text, style)
-    return html_to_pdf(html, pdf_path, backend=backend, base_url=base_url)
+    path = _existing_file(markdown_or_path, ".md")
+    text = path.read_text(encoding="utf-8") if path else str(markdown_or_path)
+    base_url = str(path.resolve().parent) if path else None
+    return html_to_pdf(markdown_to_html(text, style), pdf_path, backend=backend, base_url=base_url)

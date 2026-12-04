@@ -2,11 +2,21 @@
 
 import pytest
 
-from pyabf import (Budget, BudgetCategory, BudgetLineItem, CategoryType,
-                   CooperativeUnit, HousingCooperative)
-from pyabf.valuation import (BudgetValuationMapping, DCFModel,
-                             OperatingCostAssumptions, RentAssumptions,
-                             ValuationAssumptions)
+from pyabf import (
+    Budget,
+    BudgetCategory,
+    BudgetLineItem,
+    CategoryType,
+    CooperativeUnit,
+    HousingCooperative,
+)
+from pyabf.valuation import (
+    BudgetValuationMapping,
+    DCFModel,
+    OperatingCostAssumptions,
+    RentAssumptions,
+    ValuationAssumptions,
+)
 
 
 def _budget():
@@ -146,6 +156,6 @@ class TestCooperative:
     def test_missing_budget(self):
         coop = HousingCooperative(name="A/B Test",
                                   valuation_assumptions=ValuationAssumptions())
-        with pytest.raises(ValueError):
+        with pytest.raises(KeyError):
             coop.valuation_assumptions_from_budget(
                 "2030/2031", BudgetValuationMapping())

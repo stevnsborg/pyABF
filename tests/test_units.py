@@ -1,7 +1,8 @@
 """Tests for pyabf.units module."""
 
 import pytest
-from pyabf.units import Unit, CooperativeUnit, CommercialUnit, Improvement
+
+from pyabf.units import CommercialUnit, CooperativeUnit, Improvement, Unit
 
 
 class TestUnit:
@@ -38,7 +39,7 @@ class TestImprovement:
 
     def test_invalid_lifespan(self):
         with pytest.raises(ValueError):
-            Improvement("k", 2020, 1_000, lifespan=0).remaining_value(2021)
+            Improvement("k", 2020, 1_000, lifespan=0)
 
 
 class TestCooperativeUnit:
