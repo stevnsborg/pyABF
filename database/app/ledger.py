@@ -30,6 +30,8 @@ from sqlalchemy.orm import Session
 from . import models as m
 
 ZERO = Decimal(0)
+CHARGE_LABELS = {"common_charge": "fællesudgifter", "reserve_fund": "grundfond", "extra_charge": "ekstraopkrævning",
+                 "heating_aconto": "a conto varme", "water_aconto": "a conto vand", "fee": "gebyr", "other": "andet"}
 
 
 @dataclass(frozen=True)
@@ -183,7 +185,8 @@ def invoice_draft(inv: m.Invoice, s: m.LedgerSetting, vat_registered: bool) -> D
 def charge_draft(c: m.Charge, fy: m.FiscalYear, s: m.LedgerSetting) -> Draft:
     # Income belongs to the charge's period, inside the fiscal year it was raised in.
     when = min(max(c.period_start, fy.start_date), fy.end_date)
-    d = Draft("charge", c.id, when, f"Opkrævning {c.kind} {c.period_start}–{c.period_end}")
+    label = CHARGE_LABELS.get(c.kind, c.kind)
+    d = Draft("charge", c.id, when, f"Opkrævning {label} {c.period_start:%d.%m.%Y}–{c.period_end:%d.%m.%Y}")
     try:
         tags = {"unit_id": c.unit_id}
         d.lines += signed(_need(s.receivable_account_id, "receivables"), c.amount_total, **tags)

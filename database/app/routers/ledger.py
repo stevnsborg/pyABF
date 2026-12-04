@@ -443,7 +443,7 @@ def vat_return(association_id: int, date_from: date, date_to: date, db: Session 
     def moved(acc_id, sign):
         if acc_id is None:
             return ZERO
-        return sign * db.scalar(text("""SELECT coalesce(sum(amount), 0) FROM oa.v_ledger_line
+        return ZERO + sign * db.scalar(text("""SELECT coalesce(sum(amount), 0) FROM oa.v_ledger_line
                                         WHERE account_id = :acc AND entry_date BETWEEN :f AND :t"""),
                                 {"acc": acc_id, "f": date_from, "t": date_to})
     out, inp = moved(st.vat_output_account_id, -1), moved(st.vat_input_account_id, 1)
