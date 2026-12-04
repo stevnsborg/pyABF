@@ -232,6 +232,7 @@ class BudgetLineIn(_Base):
     fiscal_year_id: int
     account_id: int
     amount: Money
+    notes: str | None = None
 
 
 class BudgetLineOut(BudgetLineIn):
@@ -357,6 +358,8 @@ class WorkOrderIn(_Base):
     approval_ref: str | None = None
     next_action: str | None = None
     notes: str | None = None
+    account_id: int | None = Field(None, description="Budget account the work is paid from; while "
+                                   "approved and not invoiced, est_cost counts as committed")
 
 
 class WorkOrderOut(WorkOrderIn):
@@ -371,6 +374,7 @@ class InvoiceLineIn(_Base):
     description: str | None = None
     amount_excl_vat: Money
     vat_amount: Money | None = Field(None, description="Default: the association's VAT rate (25 %)")
+    cost_center_id: int | None = None
 
 
 class InvoiceLineOut(InvoiceLineIn):
@@ -775,3 +779,155 @@ class UnitDeductions(_Base):
     report_date: date | None
     total: Decimal
     items: list[UnitDeduction]
+
+
+# --- Expenses and budget (0005) ---------------------------------------------------------------
+
+class CostCenterIn(_Base):
+    association_id: int
+    code: str
+    name: str
+    active: bool = True
+
+
+class CostCenterOut(CostCenterIn):
+    id: int
+
+
+class BudgetEntryIn(_Base):
+    """One account's budget for the year, optionally phased by month (period 1 = first month)."""
+
+    account_id: int
+    amount: Money
+    notes: str | None = None
+    periods: list[Money] | None = Field(None, description="One amount per month of the fiscal year, "
+                                        "summing to `amount`. Omitted: spread evenly by day.")
+
+
+class BudgetIn(_Base):
+    lines: list[BudgetEntryIn]
+    replace: bool = Field(False, description="Delete the year's budget lines not in `lines`")
+
+
+class BudgetEntryOut(_Base):
+    account_id: int
+    number: str
+    name: str
+    kind: str
+    amount: Decimal
+    notes: str | None = None
+    periods: list[Decimal] | None = None
+
+
+class BudgetOut(_Base):
+    fiscal_year_id: int
+    label: str
+    months: int
+    lines: list[BudgetEntryOut]
+    total_income: Decimal
+    total_expense: Decimal
+    result: Decimal = Field(description="income - expense")
+
+
+class BudgetRollForward(_Base):
+    """Make this year's budget from another year's budget, actuals or forecast."""
+
+    source_fiscal_year_id: int
+    basis: Literal["budget", "actual", "forecast"] = "budget"
+    inflation_rate: Annotated[Decimal, Field(ge=-1, le=1)] = Decimal(0)
+    round_to: Annotated[Decimal, Field(gt=0)] = Decimal(100)
+    account_rates: dict[int, Annotated[Decimal, Field(ge=-1, le=10)]] = Field(
+        default_factory=dict, description="Per-account change instead of inflation_rate, e.g. {12: 0.10}")
+    replace: bool = False
+
+
+# --- General ledger (0005) --------------------------------------------------------------------
+
+class LedgerSettingIn(_Base):
+    association_id: int
+    bank_account_id: int | None = None
+    receivable_account_id: int | None = None
+    payable_account_id: int | None = None
+    vat_input_account_id: int | None = None
+    vat_output_account_id: int | None = None
+    retained_earnings_account_id: int | None = None
+    lock_date: date | None = None
+
+
+class LedgerSettingOut(LedgerSettingIn):
+    updated_at: datetime
+
+
+class JournalLineIn(_Base):
+    account_id: int
+    debit: PositiveMoney = Decimal(0)
+    credit: PositiveMoney = Decimal(0)
+    description: str | None = None
+    unit_id: int | None = None
+    counterparty_id: int | None = None
+    cost_center_id: int | None = None
+
+    @model_validator(mode="after")
+    def _one_side(self):
+        if (self.debit == 0) == (self.credit == 0):
+            raise ValueError("a line has either a debit or a credit, not both or neither")
+        return self
+
+
+class JournalLineOut(JournalLineIn):
+    id: int
+
+
+class JournalEntryIn(_Base):
+    association_id: int
+    entry_date: date
+    description: str
+    source_type: Literal["manual", "opening"] = "manual"
+    document_id: int | None = None
+    lines: list[JournalLineIn] = Field(min_length=2)
+    post: bool = Field(True, description="Post at once (gets a number, can no longer be changed). "
+                                         "False keeps it as a draft.")
+
+    @model_validator(mode="after")
+    def _balance(self):
+        d = sum((l.debit for l in self.lines), Decimal(0))
+        c = sum((l.credit for l in self.lines), Decimal(0))
+        if d != c:
+            raise ValueError(f"entry does not balance: debit {d}, credit {c}")
+        return self
+
+
+class JournalEntryOut(_Base):
+    id: int
+    association_id: int
+    fiscal_year_id: int
+    entry_no: str | None
+    entry_date: date
+    description: str
+    source_type: str
+    source_id: int | None
+    status: str
+    posted_at: datetime | None
+    reverses_id: int | None
+    reversed_by_id: int | None
+    document_id: int | None
+    lines: list[JournalLineOut]
+
+
+class ReverseIn(_Base):
+    entry_date: date | None = Field(None, description="Default: the original entry's date")
+    description: str | None = None
+
+
+class PostDocumentsIn(_Base):
+    """Post invoices, owner charges and payments that are not in the ledger yet."""
+
+    association_id: int
+    fiscal_year_id: int | None = Field(None, description="Only documents dated in this fiscal year")
+    up_to: date | None = Field(None, description="Only documents dated on or before")
+    kinds: list[Literal["invoice", "charge", "payment"]] = ["invoice", "charge", "payment"]
+    dry_run: bool = False
+
+
+class FiscalYearCloseIn(_Base):
+    entry_date: date | None = Field(None, description="Default: the fiscal year's last day")

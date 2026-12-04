@@ -17,6 +17,7 @@ administrator and, if you have one, your data protection adviser review it.
 |---|---|---|---|---|
 | Name, e-mail, phone, address of owners, buyers, sellers | `pii.party_identity` only | Running the association, notices, collecting common charges | Art. 6(1)(b)/(c)/(f): membership under the bylaws and the Owner-Occupied Flats Act; bookkeeping | While a member, then as long as accounting records refer to them. Deleted on erasure. |
 | Pseudonymous party id | `oa.party`, `ownership`, `sale_party`, `document.party_id`, `charge`/`payment` via unit | Linking records without names | As above | As long as the records it links |
+| Ledger entries (`journal_entry`, `journal_line`) | `oa`; lines can carry a unit and a counterparty, never a name | Bookkeeping | Art. 6(1)(c) | 5 years after the financial year; posted entries can't be changed or deleted (bogføringsloven) |
 | Ownership periods, sale amounts | `oa.ownership`, `oa.sale`, `oa.sale_amount` | Owner register, arrears settled on sale, price statistics | Art. 6(1)(c)/(f) | Accounting parts: 5 years after the financial year |
 | Documents (invoices, sales statements, minutes, photos...), uploaded or generated and archived | Object storage, encrypted; metadata in `oa.document` | Bookkeeping, building records, governance | Art. 6(1)(c) for accounting material, 6(1)(f) for the rest | See `GET /documents/retention-policy` and the table below |
 | Text extracted from documents | `oa.document.content_text`, CPR numbers masked; not stored for sensitive documents | Search | Art. 6(1)(f) | Deleted with the document |

@@ -182,6 +182,7 @@ class BudgetLine(Base):
     fiscal_year_id: Mapped[int] = mapped_column(fk("fiscal_year.id"), primary_key=True)
     account_id: Mapped[int] = mapped_column(fk("account.id"), primary_key=True)
     amount: Mapped[Decimal] = mapped_column(Money)
+    notes: Mapped[str | None]                                             # 0005
 
 
 class Counterparty(Base):
@@ -259,6 +260,7 @@ class WorkOrder(Base):
     next_action: Mapped[str | None]
     notes: Mapped[str | None]
     updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"), onupdate=text("now()"))
+    account_id: Mapped[int | None] = mapped_column(fk("account.id"))      # 0005: budget account
 
 
 class Invoice(Base):
@@ -289,6 +291,7 @@ class InvoiceLine(Base):
     description: Mapped[str | None]
     amount_excl_vat: Mapped[Decimal] = mapped_column(Money)
     vat_amount: Mapped[Decimal] = mapped_column(Money, server_default=FetchedValue())  # trigger: default VAT
+    cost_center_id: Mapped[int | None] = mapped_column(fk("cost_center.id"))  # 0005
 
 
 class Charge(Base):
@@ -526,3 +529,69 @@ class ValuationItem(Base):
     improvement_id: Mapped[int | None] = mapped_column(fk("unit_improvement.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(server_default="registered")
     status_date: Mapped[date | None]
+
+
+# --- 0005: expenses, budget phasing and the general ledger ------------------------------
+
+class CostCenter(Base):
+    __tablename__ = "cost_center"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    code: Mapped[str]
+    name: Mapped[str]
+    active: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+class BudgetLinePeriod(Base):
+    __tablename__ = "budget_line_period"
+    fiscal_year_id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(primary_key=True)
+    period: Mapped[int] = mapped_column(primary_key=True)
+    amount: Mapped[Decimal] = mapped_column(Money)
+
+
+class LedgerSetting(Base):
+    __tablename__ = "ledger_setting"
+    association_id: Mapped[int] = mapped_column(fk("association.id"), primary_key=True)
+    bank_account_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    receivable_account_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    payable_account_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    vat_input_account_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    vat_output_account_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    retained_earnings_account_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    lock_date: Mapped[date | None]
+    updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"), onupdate=text("now()"))
+
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entry"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    fiscal_year_id: Mapped[int] = mapped_column(fk("fiscal_year.id"), server_default=FetchedValue())  # trigger
+    entry_no: Mapped[str | None]
+    entry_date: Mapped[date]
+    description: Mapped[str]
+    source_type: Mapped[str] = mapped_column(server_default="manual")
+    source_id: Mapped[int | None]
+    status: Mapped[str] = mapped_column(server_default="draft")
+    posted_at: Mapped[datetime | None]
+    reverses_id: Mapped[int | None] = mapped_column(fk("journal_entry.id"))
+    reversed_by_id: Mapped[int | None] = mapped_column(fk("journal_entry.id"))
+    document_id: Mapped[int | None] = mapped_column(fk("document.id"))
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+    lines: Mapped[list["JournalLine"]] = relationship(cascade="all, delete-orphan", lazy="selectin",
+                                                      order_by="JournalLine.id")
+
+
+class JournalLine(Base):
+    __tablename__ = "journal_line"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entry_id: Mapped[int] = mapped_column(fk("journal_entry.id", ondelete="CASCADE"))
+    account_id: Mapped[int] = mapped_column(fk("account.id"))
+    debit: Mapped[Decimal] = mapped_column(Money, server_default=text("0"))
+    credit: Mapped[Decimal] = mapped_column(Money, server_default=text("0"))
+    description: Mapped[str | None]
+    unit_id: Mapped[int | None] = mapped_column(fk("unit.id"))
+    counterparty_id: Mapped[int | None] = mapped_column(fk("counterparty.id"))
+    cost_center_id: Mapped[int | None] = mapped_column(fk("cost_center.id"))

@@ -5,10 +5,11 @@ starting point, not part of the installed library.
 
 A PostgreSQL schema and a FastAPI REST API for an owners' association (*ejerforening*):
 units and unit types, pseudonymous ownership, sales with their amounts, expenditure with
-receipts and payments, registered improvements and deficits per unit, and encrypted storage
-of documents (invoices, sales statements, valuations, reports) with Danish full-text search.
+receipts and payments, budgets with commitments and forecasts, a double-entry general ledger,
+registered improvements and deficits per unit, and encrypted storage of documents (invoices,
+sales statements, valuations, reports) with Danish full-text search.
 
-- `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views; with the migrations below 37 tables and 6 views.
+- `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views; with the migrations below 42 tables and 7 views.
 - `db/migrations/0002_documents.sql` — additive: sender details, gap-free invoice numbers, invoices to
   owners, board, meetings, agenda items, attendance and action items. See [Documents](#documents).
 - `db/migrations/0003_vat_and_valuation.sql` — additive: 25 % VAT on charges and invoices by default,
@@ -18,6 +19,11 @@ of documents (invoices, sales statements, valuations, reports) with Danish full-
   metadata of files encrypted in S3-compatible object storage, with classification, retention,
   legal hold, erasure state and Danish full-text search; `document_access_log`;
   `work_order_document`. See [6. Documents](#6-document-storage) and [docs/GDPR.md](docs/GDPR.md).
+- `db/migrations/0005_ledger_and_budget.sql` — additive: cost centres, monthly budget phasing, a
+  budget account on work orders (commitments), and a double-entry general ledger (`ledger_setting`,
+  `journal_entry`, `journal_line`, `v_ledger_line`) with balance, immutability and period rules in
+  the database. See [7. Budget and expenses](#7-budget-and-expenses) and
+  [8. General ledger](#8-general-ledger).
 - `db/roles.sql` — `oa_app` (the API, no access to personal data) and `oa_pii` (identity store).
 - `app/` — FastAPI + SQLAlchemy 2. Interactive docs at `/docs`.
 - `tests/` — end-to-end tests against a real PostgreSQL; storage and encryption tests without it.
@@ -70,6 +76,17 @@ erDiagram
     work_order ||--o{ unit_improvement : ""
     work_order ||--o{ deficit : ""
     work_order ||--o{ invoice : ""
+
+    association ||--o{ cost_center : ""
+    cost_center ||--o{ invoice_line : ""
+    budget_line ||--o{ budget_line_period : "phasing"
+    account ||--o{ work_order : "committed to"
+    association ||--o| ledger_setting : ""
+    fiscal_year ||--o{ journal_entry : ""
+    journal_entry ||--o{ journal_line : "debit / credit"
+    account ||--o{ journal_line : ""
+    journal_entry |o--o| journal_entry : "reverses"
+    document ||--o{ journal_entry : "voucher"
 ```
 
 ### 1. Units and unit types
@@ -203,6 +220,96 @@ report. Without improvement or chattels amounts on the sale, it takes those from
 says under the price which report they come from. A defect covered by a deduction is not repeated
 under "known issues".
 
+### 7. Budget and expenses
+
+Budgets are per account and fiscal year (`budget_line`). Amounts are positive for income and
+expenses alike; a positive variance is always favourable.
+
+- **Phasing.** A line can be spread over the months of the year (`budget_line_period`, period 1 =
+  the year's first month), e.g. snow clearing in winter or insurance in January. Without phasing it is
+  spread evenly by day. *Budget to date* follows the phasing.
+- **Organising expenses.** Accounts form a tree (`account.parent_id`); every report rolls up.
+  An invoice line can carry a `cost_center` (a building, a project) and a unit. A `work_order` with
+  `account_id` and `est_cost` counts as **committed** while it is approved, ordered or in progress:
+  the estimate less what is already invoiced against it.
+- **Actuals** come from the documents (invoice lines by invoice date, charges by period) or from
+  the ledger (`basis=ledger`). Expenses count excl. VAT if the association is VAT-registered,
+  otherwise incl. VAT, since VAT it can't deduct is a cost.
+
+| Endpoint | |
+|---|---|
+| `GET/PUT /fiscal-years/{id}/budget` | The whole budget, with optional `periods` per line (must sum to the amount); `replace` removes lines not sent |
+| `GET /fiscal-years/{id}/budget-report?as_of=&basis=&warn_at=&only_flagged=` | Per account and rolled up: budget, budget to date, actual, committed (with the work orders), available, utilisation, run rate, forecast, forecast variance, status; totals per kind and the result |
+| `GET /fiscal-years/{id}/budget-report/monthly` | Budget and actual per month with running totals |
+| `GET /fiscal-years/{id}/expenses?group_by=` | Expenses by `account`, `counterparty`, `month`, `cost_center`, `work_order`, `unit` or `status`, with VAT, cost and share; filters for account, counterparty, cost centre, work order and dates |
+| `POST /fiscal-years/{id}/budget/roll-forward` | Next year's budget from a year's `budget`, `actual` or `forecast`, plus inflation or a rate per account, rounded |
+| `/cost-centers` | CRUD |
+
+Forecast for the year = actual + what is still to come, which is max(committed, budget − max(actual,
+budget to date)). Spending ahead of plan counts as timing (a premium paid in January), spending
+behind plan as a saving. Status: `over` (actual above budget), `at_risk` (forecast above budget),
+`warning` (actual + committed reach `warn_at` of the budget, default 90 %), `unbudgeted`, `short`
+(income forecast below budget) or `ok`. The older `/fiscal-years/{id}/budget-vs-actual` is unchanged.
+
+### 8. General ledger
+
+A full double-entry bookkeeping (*bogføring*) next to the documents:
+
+- `ledger_setting` names the accounts the posting rules use: bank, receivables from owners, supplier
+  payables, input and output VAT, retained earnings, and an optional `lock_date` (e.g. after a VAT
+  return or the audit). `POST /ledger/settings/{association_id}/defaults` creates the missing ones
+  (5800 Bank, 5600 Tilgodehavender hos ejere, 5700 Købsmoms, 7000 Overført resultat,
+  8100 Leverandørgæld, 8200 Salgsmoms).
+- `journal_entry` is a voucher (*bilag*) with a date, a text, a source and an optional `document`;
+  `journal_line` is a debit or a credit on one account, tagged with unit, counterparty and cost centre.
+
+The database enforces the bookkeeping rules (`bogføringsloven`): a posted entry balances and has at least two
+lines; posted entries and their lines can't be changed or deleted (a correction is a reversal);
+posted entries get a gap-free number per fiscal year (`2026-001`, from `oa.next_number`); nothing is
+posted outside its fiscal year, into a closed year, or on or before the lock date; and every line's
+account belongs to the entry's association. Because posted entries can't be deleted, an association
+with a ledger can't be deleted either.
+
+**Posting rules** (`POST /ledger/post-documents`):
+
+| Document | Debit | Credit |
+|---|---|---|
+| Purchase invoice | Each line's account: amount excl. VAT, or incl. VAT if not VAT-registered; input VAT if registered | Payables: the total |
+| Owner charge (dated at its period start) | Receivables: amount incl. VAT | The charge's income account; output VAT |
+| Payment in | Bank | Receivables (payables if it only settles invoices: a supplier refund) |
+| Payment out | Payables (receivables if it only settles charges: a refund to an owner) | Bank |
+
+Credit notes swap sides. Running it again posts only what is new. A document changed, cancelled or
+deleted since it was posted gets its entry reversed and, if still valid, posted again. What can't be
+posted is listed under `skipped` with the reason (an invoice without lines, an incoming payment with
+no unit or allocation, a closed period ...). `dry_run` shows the result without saving it.
+
+| Endpoint | |
+|---|---|
+| `GET/PUT /ledger/settings`, `POST /ledger/settings/{id}/defaults` | Posting accounts (kinds are checked), lock date |
+| `POST /journal-entries` | Manual entry or opening balances (`source_type: opening`); posted at once unless `post: false` |
+| `GET /journal-entries?association_id=&fiscal_year_id=&account_id=&source_type=&status=` | The journal |
+| `POST /journal-entries/{id}/post` · `/reverse` · `DELETE` (drafts only) | |
+| `POST /ledger/post-documents` | Post invoices, charges and payments; reverse and re-post changed ones |
+| `GET /ledger/trial-balance?fiscal_year_id=&as_of=` | Råbalance: opening, debit, credit, closing per account; `balanced` |
+| `GET /ledger/accounts/{id}?date_from=&date_to=` | Kontokort with running balance |
+| `GET /ledger/income-statement?fiscal_year_id=` | Resultatopgørelse with budget, variance and prior-year figures |
+| `GET /ledger/balance-sheet?association_id=&as_of=` | Balance: assets = liabilities + equity, result not yet closed shown in equity |
+| `GET /ledger/vat?association_id=&date_from=&date_to=` | Momsangivelse: output VAT − input VAT |
+| `POST /fiscal-years/{id}/close` · `/reopen` | Year end: income and expenses moved to retained earnings in a closing entry, year closed; reopening reverses it |
+
+Balance-sheet accounts carry over from year to year without opening entries; the closing entry
+empties the income and expense accounts. To start the ledger mid-life, post the administrator's
+closing balances as one `opening` entry on the first day.
+
+```bash
+curl -X POST localhost:8000/ledger/settings/1/defaults
+curl -X POST localhost:8000/ledger/post-documents -H "content-type: application/json" \
+     -d '{"association_id": 1, "fiscal_year_id": 1}'
+curl "localhost:8000/fiscal-years/1/budget-report?as_of=2026-06-30&only_flagged=true"
+curl "localhost:8000/ledger/income-statement?fiscal_year_id=1"
+```
+
 ## Documents
 
 The `/generate` endpoints build documents from the database and render them with
@@ -307,7 +414,8 @@ From this folder (`database/`):
 docker compose up -d                       # PostgreSQL 16 on :5432, SeaweedFS S3 on :8333
 psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql \
      -f db/migrations/0002_documents.sql -f db/migrations/0003_vat_and_valuation.sql \
-     -f db/migrations/0004_document_storage.sql -f db/roles.sql
+     -f db/migrations/0004_document_storage.sql -f db/migrations/0005_ledger_and_budget.sql \
+     -f db/roles.sql
 pip install -r requirements.txt
 pip install -e "..[docs]"                  # optional: rendering of /generate documents (pyabf)
 cp .env.example .env                       # then set DOCUMENT_MASTER_KEY (command inside)
@@ -337,8 +445,10 @@ TEST_ADMIN_URL=postgresql://postgres:postgres@localhost:5432/postgres pytest dat
 
 ## Assumptions and next steps
 
-Assumptions: one currency (DKK); the association's administrator keeps the official books, so this is
-a sub-ledger for tracking, not a full double-entry system; actual expense is counted by invoice date.
+Assumptions: one currency (DKK); actual expense is counted by invoice date and income by charge
+period. The general ledger (section 8) is a complete double-entry bookkeeping, but it is not
+certified bookkeeping software. If the administrator keeps the official books, use it to track
+and check them, or load their figures as opening balances.
 
 Next steps worth considering:
 1. **Migrations:** put `schema.sql` under Alembic as revision 0001.
@@ -351,3 +461,6 @@ Next steps worth considering:
    depreciation), so they can be loaded into a `pyabf` model if needed.
 5. **Shares check:** a constraint trigger that current ownership shares per unit sum to 1.
 6. **Maintenance plan** (*vedligeholdelsesplan*) and reserve fund tables, tied to deficits.
+7. **Ledger:** bank statement import and matching to payments; SAF-T / standard chart of accounts
+   (*standardkontoplan*) export for the Danish Business Authority's rules on digital bookkeeping;
+   budget versions (proposed / adopted at the general meeting); budgets per cost centre.

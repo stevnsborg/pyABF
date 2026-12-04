@@ -49,6 +49,8 @@ def upsert_budget_line(body: s.BudgetLineIn, db: Session = Depends(get_db)):
     obj = db.get(m.BudgetLine, (body.fiscal_year_id, body.account_id)) or m.BudgetLine(
         fiscal_year_id=body.fiscal_year_id, account_id=body.account_id)
     obj.amount = body.amount
+    if "notes" in body.model_fields_set:
+        obj.notes = body.notes
     db.add(obj)
     db.commit()
     return obj
