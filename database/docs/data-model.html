@@ -1,0 +1,451 @@
+<title>Ejerforening Data Model</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: header + legend, a pannable schema canvas (tables stacked in five domain columns,
+   FK lines drawn in SVG underneath), and a detail panel for the selected table. */
+:root {
+  --bg: #eef1f4; --surface: #ffffff; --surface-2: #f6f8fa; --fg: #17202b; --muted: #5b6876;
+  --line: #d3dae2; --edge: #8a97a6; --focus: #1f5fd1;
+  --d-owners: #0d7a72; --d-structure: #3b4fb8; --d-condition: #9a5800; --d-ledger: #8a3f8f;
+  --d-money: #2e7a33; --d-pii: #b3261e;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --cond: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #11161c; --surface: #1a2129; --surface-2: #151b22; --fg: #e4e9ef; --muted: #98a4b2;
+  --line: #2e3843; --edge: #6d7a89; --focus: #7aa7ff;
+  --d-owners: #4fc3b8; --d-structure: #8c9cf5; --d-condition: #e8ab55; --d-ledger: #d590d9;
+  --d-money: #7fcf84; --d-pii: #f2867e; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #11161c; --surface: #1a2129; --surface-2: #151b22; --fg: #e4e9ef; --muted: #98a4b2;
+  --line: #2e3843; --edge: #6d7a89; --focus: #7aa7ff;
+  --d-owners: #4fc3b8; --d-structure: #8c9cf5; --d-condition: #e8ab55; --d-ledger: #d590d9;
+  --d-money: #7fcf84; --d-pii: #f2867e; color-scheme: dark; }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.45; }
+.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 20px 32px; display: grid; gap: 16px; max-width: 1800px; margin: 0 auto; }
+header { display: grid; gap: 6px; }
+h1 { font-family: var(--cond); font-size: 1.75rem; line-height: 1.15; margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+.lede { color: var(--muted); margin: 0; max-width: 70ch; }
+.stats { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--fg); border-radius: 999px; padding: 3px 10px 3px 8px; font: 500 12px var(--sans); cursor: pointer; }
+.chip .sw { width: 10px; height: 10px; border-radius: 3px; background: var(--c); }
+.chip[aria-pressed="false"] { opacity: .45; }
+.chip:focus-visible, button:focus-visible, input:focus-visible, .tcard:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.keys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); align-items: center; }
+.keys svg { vertical-align: middle; }
+.ctrl { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+button.b { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 6px;
+  font: 500 12px var(--sans); padding: 4px 10px; cursor: pointer; min-width: 30px; }
+button.b:hover { border-color: var(--edge); }
+label.tog { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); cursor: pointer; }
+input#q { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 6px;
+  font: 13px var(--sans); padding: 4px 10px; width: 180px; max-width: 100%; }
+
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .main { grid-template-columns: minmax(0, 1fr); } }
+.viewport { position: relative; overflow: auto; height: min(78vh, 900px); border: 1px solid var(--line);
+  border-radius: 10px; background: var(--surface-2); cursor: grab; touch-action: pan-x pan-y; }
+.viewport.drag { cursor: grabbing; user-select: none; }
+.sizer { position: relative; }
+.canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--edge) 35%, transparent) 1px, transparent 1.2px);
+  background-size: 22px 22px; }
+.colhead { position: absolute; font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--c); }
+svg.edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.edge { fill: none; stroke: var(--edge); stroke-width: 1.2; opacity: .55; transition: opacity .15s, stroke-width .15s; }
+.edge.opt { stroke-dasharray: 5 4; }
+.edge.hot { stroke: var(--focus); opacity: 1; stroke-width: 2; }
+.edge.dim { opacity: .08; }
+.edge.assoc { opacity: .22; }
+
+.tcard { position: absolute; width: 260px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  overflow: hidden; box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 8%, transparent); cursor: pointer;
+  transition: opacity .15s, box-shadow .15s; }
+.tcard.dim { opacity: .3; }
+.tcard.sel { box-shadow: 0 0 0 2px var(--focus); }
+.tcard.match { box-shadow: 0 0 0 2px var(--c); }
+.thead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 6px 10px;
+  background: color-mix(in srgb, var(--c) 16%, var(--surface)); border-bottom: 2px solid var(--c); }
+.tname { font: 600 13px var(--mono); color: var(--fg); }
+.tschema { font: 500 10px var(--mono); color: var(--c); text-transform: uppercase; letter-spacing: .06em; }
+.row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 4px; align-items: center;
+  height: 22px; padding: 0 10px 0 6px; font: 12px var(--mono); border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.row:first-of-type { border-top: 0; }
+.row .k { font: 600 9px var(--sans); text-align: center; }
+.row .k.pk { color: var(--d-condition); }
+.row .k.fk { color: var(--focus); }
+.row .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .n.req { font-weight: 600; }
+.row .t { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.row .t i { font-style: normal; color: var(--d-ledger); }
+.row.hot { background: color-mix(in srgb, var(--focus) 14%, transparent); }
+
+aside.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+  display: grid; gap: 10px; min-width: 0; max-height: min(78vh, 900px); overflow: auto; }
+.panel h2 { font: 600 18px var(--mono); margin: 0; overflow-wrap: anywhere; }
+.panel .dom { font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--c); }
+.panel p { margin: 0; color: var(--muted); }
+.panel h3 { font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 6px 0 0; }
+.cols { display: grid; gap: 0; }
+.col { padding: 6px 0; border-top: 1px solid var(--line); display: grid; gap: 2px; }
+.col .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.col .cn { font: 600 12.5px var(--mono); }
+.col .ct { font: 12px var(--mono); color: var(--muted); }
+.col .meta { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; }
+.tag { font: 500 10.5px var(--mono); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; background: var(--surface-2); }
+.tag.pk { color: var(--d-condition); border-color: color-mix(in srgb, var(--d-condition) 45%, var(--line)); }
+.tag.fk { color: var(--focus); border-color: color-mix(in srgb, var(--focus) 45%, var(--line)); cursor: pointer; }
+.vals { display: flex; flex-wrap: wrap; gap: 3px; }
+.vals span { font: 11px var(--mono); background: color-mix(in srgb, var(--d-ledger) 12%, var(--surface)); color: var(--fg);
+  border-radius: 4px; padding: 0 5px; }
+.rels { display: grid; gap: 4px; font: 12px var(--mono); }
+.rels button { all: unset; cursor: pointer; color: var(--focus); }
+.rels button:hover { text-decoration: underline; }
+.rels .why { color: var(--muted); font-family: var(--sans); }
+.checks code { display: block; font: 11.5px var(--mono); color: var(--muted); background: var(--surface-2); padding: 4px 6px;
+  border-radius: 4px; overflow-wrap: anywhere; margin-top: 4px; }
+.hint { font-size: 12px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Ejerforening data model</h1>
+    <p class="lede">Every table in the owners' association database, with its columns and the foreign keys between them.
+      Hover a table to trace its links; click it for column details, allowed values and constraints.</p>
+    <div class="stats" id="stats"></div>
+  </header>
+
+  <div class="toolbar">
+    <div class="legend" id="legend" aria-label="Show or hide domains"></div>
+    <div class="keys">
+      <span><b style="color:var(--d-condition);font:600 10px var(--sans)">PK</b> primary key</span>
+      <span><b style="color:var(--focus);font:600 10px var(--sans)">FK</b> foreign key</span>
+      <span><b style="font-family:var(--mono)">bold</b> = required</span>
+      <span><svg width="34" height="10" aria-hidden="true"><line x1="0" y1="5" x2="34" y2="5" stroke="currentColor" stroke-width="1.4"/></svg> required link</span>
+      <span><svg width="34" height="10" aria-hidden="true"><line x1="0" y1="5" x2="34" y2="5" stroke="currentColor" stroke-width="1.4" stroke-dasharray="5 4"/></svg> optional link</span>
+      <span><svg width="40" height="12" aria-hidden="true"><path d="M0 1 L8 6 L0 11 M0 6 H40 M34 1 V11" fill="none" stroke="currentColor" stroke-width="1.3"/></svg> many → one</span>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="ctrl">
+      <button class="b" id="zout" aria-label="Zoom out">−</button>
+      <button class="b" id="zfit">Fit</button>
+      <button class="b" id="zin" aria-label="Zoom in">+</button>
+      <span class="stats" id="zlabel"></span>
+    </div>
+    <label class="tog"><input type="checkbox" id="assoc"> Show <code>association_id</code> links</label>
+    <input id="q" type="search" placeholder="Find table or column" aria-label="Find table or column">
+  </div>
+
+  <div class="main">
+    <div class="viewport" id="vp"><div class="sizer" id="sizer"><div class="canvas" id="canvas">
+      <svg class="edges" id="edges"><defs>
+        <marker id="many" viewBox="0 0 12 12" refX="1" refY="6" markerWidth="12" markerHeight="12" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+          <path d="M11 1 L1 6 L11 11 M1 6 H11" fill="none" stroke="context-stroke" stroke-width="1.2"/></marker>
+        <marker id="one" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M6 1 V11" fill="none" stroke="context-stroke" stroke-width="1.4"/></marker>
+      </defs><g id="paths"></g></svg>
+    </div></div></div>
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </div>
+</div>
+
+<script>
+const DATA = {"tables":{"party_identity":{"schema":"pii","columns":[{"name":"party_id","type":"uuid","null":false,"default":null,"pk":true,"fk":"party"},{"name":"full_name","type":"text","null":false,"default":null},{"name":"email","type":"text","null":true,"default":null},{"name":"phone","type":"text","null":true,"default":null},{"name":"postal_address","type":"text","null":true,"default":null},{"name":"updated_at","type":"timestamptz","null":false,"default":"now()"}]},"association":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"name","type":"text","null":false,"default":null},{"name":"cvr","type":"text","null":true,"default":null,"unique":true},{"name":"address","type":"text","null":true,"default":null},{"name":"fiscal_year_start_month","type":"smallint","null":false,"default":"1"},{"name":"created_at","type":"timestamptz","null":false,"default":"now()"}],"checks":["CHECK (((fiscal_year_start_month >= 1) AND (fiscal_year_start_month <= 12)))"]},"sale":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"unit_id","type":"bigint","null":false,"default":null,"fk":"unit"},{"name":"status","type":"text","null":false,"default":"'agreed'","values":["agreed","completed","cancelled"]},{"name":"sale_type","type":"text","null":false,"default":"'free_market'","values":["free_market","family","forced","other"]},{"name":"source","type":"text","null":false,"default":"'administrator'","values":["land_registry","administrator","owner_notice","estate_agent","other"]},{"name":"agreement_date","type":"date","null":true,"default":null},{"name":"takeover_date","type":"date","null":false,"default":null},{"name":"area_m2_at_sale","type":"numeric(7,2)","null":true,"default":null},{"name":"notes","type":"text","null":true,"default":null},{"name":"created_at","type":"timestamptz","null":false,"default":"now()"}],"checks":["CHECK ((area_m2_at_sale > (0)::numeric))","CHECK (((agreement_date IS NULL) OR (takeover_date >= agreement_date)))"]},"fiscal_year":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"label","type":"text","null":false,"default":null},{"name":"start_date","type":"date","null":false,"default":null},{"name":"end_date","type":"date","null":false,"default":null},{"name":"closed","type":"boolean","null":false,"default":"false"}],"checks":["CHECK ((end_date > start_date))","EXCLUDE USING gist (association_id WITH =, daterange(start_date, end_date, '[]'::text) WITH &&)"]},"unit_improvement":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"unit_id","type":"bigint","null":false,"default":null,"fk":"unit"},{"name":"work_order_id","type":"bigint","null":true,"default":null,"fk":"work_order"},{"name":"category","type":"text","null":false,"default":null,"values":["kitchen","bathroom","floor","windows","doors","electrical","plumbing","heating","walls","balcony","other"]},{"name":"title","type":"text","null":false,"default":null},{"name":"description","type":"text","null":true,"default":null},{"name":"completed_date","type":"date","null":false,"default":null},{"name":"cost","type":"numeric(14,2)","null":false,"default":null},{"name":"paid_by","type":"text","null":false,"default":"'owner'","values":["owner","association","insurance","shared"]},{"name":"approved","type":"boolean","null":false,"default":"false"},{"name":"approval_ref","type":"text","null":true,"default":null},{"name":"lifespan_years","type":"smallint","null":true,"default":null},{"name":"depreciation","type":"text","null":false,"default":"'linear'","values":["linear","none"]},{"name":"registered_at","type":"timestamptz","null":false,"default":"now()"}],"checks":["CHECK ((cost >= (0)::numeric))","CHECK ((lifespan_years > 0))","CHECK (((depreciation = 'none'::text) OR (lifespan_years IS NOT NULL)))"]},"party":{"schema":"oa","columns":[{"name":"id","type":"uuid","null":false,"default":"gen_random_uuid()","pk":true},{"name":"kind","type":"text","null":false,"default":"'person'","values":["person","company","estate","association","unknown"]},{"name":"created_at","type":"timestamptz","null":false,"default":"now()"},{"name":"erased_at","type":"timestamptz","null":true,"default":null}]},"building":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"name","type":"text","null":false,"default":null},{"name":"address","type":"text","null":true,"default":null},{"name":"bfe_number","type":"bigint","null":true,"default":null},{"name":"built_year","type":"smallint","null":true,"default":null}]},"unit_type":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"code","type":"text","null":false,"default":null},{"name":"name","type":"text","null":false,"default":null},{"name":"category","type":"text","null":false,"default":"'residential'","values":["residential","commercial","storage","parking","other"]},{"name":"rooms","type":"smallint","null":true,"default":null},{"name":"typical_area_m2","type":"numeric(7,2)","null":true,"default":null},{"name":"description","type":"text","null":true,"default":null}],"checks":["CHECK ((rooms >= 0))","CHECK ((typical_area_m2 > (0)::numeric))"]},"unit":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"building_id","type":"bigint","null":true,"default":null,"fk":"building"},{"name":"unit_type_id","type":"bigint","null":false,"default":null,"fk":"unit_type"},{"name":"unit_no","type":"text","null":false,"default":null},{"name":"address","type":"text","null":true,"default":null},{"name":"floor","type":"text","null":true,"default":null},{"name":"door","type":"text","null":true,"default":null},{"name":"area_m2","type":"numeric(7,2)","null":false,"default":null},{"name":"rooms","type":"smallint","null":true,"default":null},{"name":"allocation_numerator","type":"numeric(12,4)","null":false,"default":null},{"name":"bbr_unit_id","type":"uuid","null":true,"default":null},{"name":"active","type":"boolean","null":false,"default":"true"},{"name":"created_at","type":"timestamptz","null":false,"default":"now()"}],"checks":["CHECK ((area_m2 > (0)::numeric))","CHECK ((rooms >= 0))","CHECK ((allocation_numerator >= (0)::numeric))"]},"ownership":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"unit_id","type":"bigint","null":false,"default":null,"fk":"unit"},{"name":"party_id","type":"uuid","null":false,"default":null,"fk":"party"},{"name":"share","type":"numeric(5,4)","null":false,"default":"1"},{"name":"valid_from","type":"date","null":false,"default":null},{"name":"valid_to","type":"date","null":true,"default":null},{"name":"sale_id","type":"bigint","null":true,"default":null,"fk":"sale"}],"checks":["CHECK (((share > (0)::numeric) AND (share <= (1)::numeric)))","CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))","EXCLUDE USING gist (unit_id WITH =, party_id WITH =, daterange(valid_from, valid_to, '[)'::text) WITH &&)"]},"sale_party":{"schema":"oa","columns":[{"name":"sale_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"sale"},{"name":"party_id","type":"uuid","null":false,"default":null,"pk":true,"fk":"party"},{"name":"role","type":"text","null":false,"default":null,"values":["seller","buyer"],"pk":true},{"name":"share","type":"numeric(5,4)","null":false,"default":"1"}],"checks":["CHECK (((share > (0)::numeric) AND (share <= (1)::numeric)))"]},"sale_amount":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"sale_id","type":"bigint","null":false,"default":null,"fk":"sale"},{"name":"kind","type":"text","null":false,"default":null,"values":["purchase_price","chattels","improvements","arrears_settled","owner_change_fee","reserve_fund_share","other"]},{"name":"amount","type":"numeric(14,2)","null":false,"default":null},{"name":"description","type":"text","null":true,"default":null}],"checks":["CHECK ((amount >= (0)::numeric))"]},"account":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"number","type":"text","null":false,"default":null},{"name":"name","type":"text","null":false,"default":null},{"name":"kind","type":"text","null":false,"default":null,"values":["income","expense","asset","liability","equity"]},{"name":"parent_id","type":"bigint","null":true,"default":null,"fk":"account"}]},"budget_line":{"schema":"oa","columns":[{"name":"fiscal_year_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"fiscal_year"},{"name":"account_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"account"},{"name":"amount","type":"numeric(14,2)","null":false,"default":null}]},"document":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"kind","type":"text","null":false,"default":null,"values":["invoice","receipt","credit_note","quote","statement","inspection_report","condition_report","contract","photo","other"]},{"name":"title","type":"text","null":false,"default":null},{"name":"storage_uri","type":"text","null":false,"default":null},{"name":"sha256","type":"char(64)","null":true,"default":null},{"name":"mime_type","type":"text","null":true,"default":null},{"name":"issued_date","type":"date","null":true,"default":null},{"name":"uploaded_at","type":"timestamptz","null":false,"default":"now()"}]},"counterparty":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"name","type":"text","null":false,"default":null},{"name":"cvr","type":"text","null":true,"default":null},{"name":"kind","type":"text","null":false,"default":"'supplier'","values":["contractor","supplier","utility","administrator","authority","insurer","bank","other"]}]},"work_order":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"ref","type":"text","null":false,"default":null},{"name":"type","type":"text","null":false,"default":null,"values":["alteration","repair","maintenance","common_area","other"]},{"name":"unit_id","type":"bigint","null":true,"default":null,"fk":"unit"},{"name":"title","type":"text","null":false,"default":null},{"name":"requested_by_role","type":"text","null":true,"default":null,"values":["owner","board","administrator","other"]},{"name":"requested_by_party","type":"uuid","null":true,"default":null,"fk":"party"},{"name":"status","type":"text","null":false,"default":"'received'","values":["received","info_requested","under_review","quote_requested","approved","approved_with_conditions","rejected","ordered","in_progress","completed","inspected","closed","cancelled"]},{"name":"priority","type":"text","null":false,"default":"'normal'","values":["low","normal","high","urgent"]},{"name":"contractor_id","type":"bigint","null":true,"default":null,"fk":"counterparty"},{"name":"received_date","type":"date","null":false,"default":"CURRENT_DATE"},{"name":"due_date","type":"date","null":true,"default":null},{"name":"est_cost","type":"numeric(14,2)","null":true,"default":null},{"name":"actual_cost","type":"numeric(14,2)","null":true,"default":null},{"name":"payer","type":"text","null":true,"default":null,"values":["owner","association","insurance","shared"]},{"name":"approval_ref","type":"text","null":true,"default":null},{"name":"next_action","type":"text","null":true,"default":null},{"name":"notes","type":"text","null":true,"default":null},{"name":"updated_at","type":"timestamptz","null":false,"default":"now()"}],"checks":["CHECK ((est_cost >= (0)::numeric))","CHECK ((actual_cost >= (0)::numeric))"]},"invoice":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"counterparty_id","type":"bigint","null":false,"default":null,"fk":"counterparty"},{"name":"invoice_no","type":"text","null":false,"default":null},{"name":"issue_date","type":"date","null":false,"default":null},{"name":"due_date","type":"date","null":true,"default":null},{"name":"amount_excl_vat","type":"numeric(14,2)","null":false,"default":null},{"name":"vat_amount","type":"numeric(14,2)","null":false,"default":"0"},{"name":"amount_total","type":"numeric(14,2)","null":true,"default":"= (amount_excl_vat + vat_amount)"},{"name":"status","type":"text","null":false,"default":"'received'","values":["received","approved","paid","disputed","cancelled"]},{"name":"document_id","type":"bigint","null":true,"default":null,"fk":"document"},{"name":"work_order_id","type":"bigint","null":true,"default":null,"fk":"work_order"},{"name":"notes","type":"text","null":true,"default":null}]},"invoice_line":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"invoice_id","type":"bigint","null":false,"default":null,"fk":"invoice"},{"name":"account_id","type":"bigint","null":false,"default":null,"fk":"account"},{"name":"unit_id","type":"bigint","null":true,"default":null,"fk":"unit"},{"name":"description","type":"text","null":true,"default":null},{"name":"amount_excl_vat","type":"numeric(14,2)","null":false,"default":null},{"name":"vat_amount","type":"numeric(14,2)","null":false,"default":"0"}]},"charge":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"unit_id","type":"bigint","null":false,"default":null,"fk":"unit"},{"name":"fiscal_year_id","type":"bigint","null":false,"default":null,"fk":"fiscal_year"},{"name":"account_id","type":"bigint","null":false,"default":null,"fk":"account"},{"name":"kind","type":"text","null":false,"default":null,"values":["common_charge","reserve_fund","extra_charge","heating_aconto","water_aconto","fee","other"]},{"name":"period_start","type":"date","null":false,"default":null},{"name":"period_end","type":"date","null":false,"default":null},{"name":"due_date","type":"date","null":false,"default":null},{"name":"amount","type":"numeric(14,2)","null":false,"default":null},{"name":"description","type":"text","null":true,"default":null}],"checks":["CHECK ((period_end >= period_start))","CHECK ((amount > (0)::numeric))"]},"payment":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"association_id","type":"bigint","null":false,"default":null,"fk":"association"},{"name":"direction","type":"text","null":false,"default":null,"values":["in","out"]},{"name":"amount","type":"numeric(14,2)","null":false,"default":null},{"name":"paid_date","type":"date","null":false,"default":null},{"name":"method","type":"text","null":false,"default":"'bank_transfer'","values":["bank_transfer","betalingsservice","card","mobilepay","cash","offset","other"]},{"name":"bank_reference","type":"text","null":true,"default":null},{"name":"counterparty_id","type":"bigint","null":true,"default":null,"fk":"counterparty"},{"name":"unit_id","type":"bigint","null":true,"default":null,"fk":"unit"},{"name":"receipt_document_id","type":"bigint","null":true,"default":null,"fk":"document"},{"name":"notes","type":"text","null":true,"default":null}],"checks":["CHECK ((amount > (0)::numeric))","CHECK (((direction = 'in'::text) OR (counterparty_id IS NOT NULL)))"]},"payment_allocation":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"payment_id","type":"bigint","null":false,"default":null,"fk":"payment"},{"name":"invoice_id","type":"bigint","null":true,"default":null,"fk":"invoice"},{"name":"charge_id","type":"bigint","null":true,"default":null,"fk":"charge"},{"name":"amount","type":"numeric(14,2)","null":false,"default":null}],"checks":["CHECK ((amount > (0)::numeric))","CHECK ((num_nonnulls(invoice_id, charge_id) = 1))"]},"deficit":{"schema":"oa","columns":[{"name":"id","type":"bigint","null":false,"default":"identity","pk":true},{"name":"unit_id","type":"bigint","null":true,"default":null,"fk":"unit"},{"name":"building_id","type":"bigint","null":true,"default":null,"fk":"building"},{"name":"component","type":"text","null":false,"default":null},{"name":"title","type":"text","null":false,"default":null},{"name":"description","type":"text","null":true,"default":null},{"name":"severity","type":"text","null":false,"default":"'medium'","values":["low","medium","high","critical"]},{"name":"status","type":"text","null":false,"default":"'open'","values":["open","planned","in_progress","resolved","wont_fix"]},{"name":"source","type":"text","null":false,"default":"'inspection'","values":["inspection","owner_report","board","condition_report","energy_label","authority","other"]},{"name":"responsibility","type":"text","null":false,"default":"'unknown'","values":["owner","association","shared","unknown"]},{"name":"identified_date","type":"date","null":false,"default":"CURRENT_DATE"},{"name":"due_date","type":"date","null":true,"default":null},{"name":"estimated_cost","type":"numeric(14,2)","null":true,"default":null},{"name":"resolved_date","type":"date","null":true,"default":null},{"name":"resolved_by_improvement_id","type":"bigint","null":true,"default":null,"fk":"unit_improvement"},{"name":"work_order_id","type":"bigint","null":true,"default":null,"fk":"work_order"}],"checks":["CHECK ((estimated_cost >= (0)::numeric))","CHECK ((num_nonnulls(unit_id, building_id) >= 1))","CHECK (((status = 'resolved'::text) = (resolved_date IS NOT NULL)))"]},"improvement_document":{"schema":"oa","columns":[{"name":"improvement_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"unit_improvement"},{"name":"document_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"document"}]},"deficit_document":{"schema":"oa","columns":[{"name":"deficit_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"deficit"},{"name":"document_id","type":"bigint","null":false,"default":null,"fk":"document","pk":true}]},"sale_document":{"schema":"oa","columns":[{"name":"sale_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"sale"},{"name":"document_id","type":"bigint","null":false,"default":null,"pk":true,"fk":"document"}]}},"fks":[{"from":"building","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"unit_type","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"unit","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"unit","cols":["unit_type_id"],"to":"unit_type","tocols":["id"],"onDelete":null},{"from":"unit","cols":["building_id"],"to":"building","tocols":["id"],"onDelete":null},{"from":"party_identity","cols":["party_id"],"to":"party","tocols":["id"],"onDelete":"CASCADE"},{"from":"ownership","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":"CASCADE"},{"from":"ownership","cols":["party_id"],"to":"party","tocols":["id"],"onDelete":null},{"from":"sale","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":null},{"from":"ownership","cols":["sale_id"],"to":"sale","tocols":["id"],"onDelete":"SET NULL"},{"from":"work_order","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":null},{"from":"sale_party","cols":["sale_id"],"to":"sale","tocols":["id"],"onDelete":"CASCADE"},{"from":"sale_party","cols":["party_id"],"to":"party","tocols":["id"],"onDelete":null},{"from":"sale_amount","cols":["sale_id"],"to":"sale","tocols":["id"],"onDelete":"CASCADE"},{"from":"fiscal_year","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"work_order","cols":["requested_by_party"],"to":"party","tocols":["id"],"onDelete":null},{"from":"work_order","cols":["contractor_id"],"to":"counterparty","tocols":["id"],"onDelete":null},{"from":"account","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"account","cols":["parent_id"],"to":"account","tocols":["id"],"onDelete":null},{"from":"budget_line","cols":["fiscal_year_id"],"to":"fiscal_year","tocols":["id"],"onDelete":"CASCADE"},{"from":"budget_line","cols":["account_id"],"to":"account","tocols":["id"],"onDelete":null},{"from":"counterparty","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"document","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"work_order","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"invoice","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"invoice","cols":["counterparty_id"],"to":"counterparty","tocols":["id"],"onDelete":null},{"from":"invoice","cols":["document_id"],"to":"document","tocols":["id"],"onDelete":null},{"from":"invoice","cols":["work_order_id"],"to":"work_order","tocols":["id"],"onDelete":null},{"from":"invoice_line","cols":["invoice_id"],"to":"invoice","tocols":["id"],"onDelete":"CASCADE"},{"from":"invoice_line","cols":["account_id"],"to":"account","tocols":["id"],"onDelete":null},{"from":"invoice_line","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":null},{"from":"charge","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":null},{"from":"charge","cols":["fiscal_year_id"],"to":"fiscal_year","tocols":["id"],"onDelete":null},{"from":"charge","cols":["account_id"],"to":"account","tocols":["id"],"onDelete":null},{"from":"deficit_document","cols":["document_id"],"to":"document","tocols":["id"],"onDelete":"CASCADE"},{"from":"payment","cols":["association_id"],"to":"association","tocols":["id"],"onDelete":"CASCADE"},{"from":"payment","cols":["counterparty_id"],"to":"counterparty","tocols":["id"],"onDelete":null},{"from":"payment","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":null},{"from":"payment","cols":["receipt_document_id"],"to":"document","tocols":["id"],"onDelete":null},{"from":"payment_allocation","cols":["payment_id"],"to":"payment","tocols":["id"],"onDelete":"CASCADE"},{"from":"payment_allocation","cols":["invoice_id"],"to":"invoice","tocols":["id"],"onDelete":null},{"from":"payment_allocation","cols":["charge_id"],"to":"charge","tocols":["id"],"onDelete":null},{"from":"unit_improvement","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":"CASCADE"},{"from":"unit_improvement","cols":["work_order_id"],"to":"work_order","tocols":["id"],"onDelete":null},{"from":"sale_document","cols":["sale_id"],"to":"sale","tocols":["id"],"onDelete":"CASCADE"},{"from":"sale_document","cols":["document_id"],"to":"document","tocols":["id"],"onDelete":"CASCADE"},{"from":"deficit","cols":["unit_id"],"to":"unit","tocols":["id"],"onDelete":"CASCADE"},{"from":"deficit","cols":["building_id"],"to":"building","tocols":["id"],"onDelete":"CASCADE"},{"from":"deficit","cols":["resolved_by_improvement_id"],"to":"unit_improvement","tocols":["id"],"onDelete":"SET NULL"},{"from":"deficit","cols":["work_order_id"],"to":"work_order","tocols":["id"],"onDelete":null},{"from":"improvement_document","cols":["improvement_id"],"to":"unit_improvement","tocols":["id"],"onDelete":"CASCADE"},{"from":"improvement_document","cols":["document_id"],"to":"document","tocols":["id"],"onDelete":"CASCADE"},{"from":"deficit_document","cols":["deficit_id"],"to":"deficit","tocols":["id"],"onDelete":"CASCADE"}]};
+
+const DOMAINS = [
+  { id: "owners", label: "Owners & sales", tables: ["party", "party_identity", "ownership", "sale", "sale_party", "sale_amount", "sale_document"] },
+  { id: "structure", label: "Units & types", tables: ["association", "building", "unit_type", "unit"] },
+  { id: "condition", label: "Condition & work", tables: ["work_order", "unit_improvement", "improvement_document", "deficit", "deficit_document"] },
+  { id: "ledger", label: "Ledger setup", tables: ["document", "counterparty", "fiscal_year", "account", "budget_line"] },
+  { id: "money", label: "Money in & out", tables: ["invoice", "invoice_line", "charge", "payment", "payment_allocation"] },
+];
+const DESC = {
+  association: "The owners' association (ejerforening). Every other record belongs to one.",
+  building: "A physical building. The BFE number links it to BBR and the land registry.",
+  unit_type: "An apartment type: the template units are instances of (rooms, typical area, category).",
+  unit: "One apartment or other unit, with its area and fordelingstal (allocation key for common costs).",
+  party: "A pseudonymous owner, buyer or seller: a random UUID and a kind. No personal data.",
+  party_identity: "In the separate pii schema. The only link from a party UUID to a real person. Deleted on a GDPR erasure request; the API role cannot read it.",
+  ownership: "Who owned which unit, from when to when, and with what share (co-ownership).",
+  sale: "The sale of any unit: agreement and takeover dates, sale type, source, and area at the time of sale.",
+  sale_party: "Buyers and sellers of a sale, by pseudonym. Optional.",
+  sale_amount: "The amounts of a sale, one row per component: purchase price, chattels, improvements, arrears settled, fees.",
+  sale_document: "Documents attached to a sale (purchase agreement, statements).",
+  work_order: "Repairs, maintenance and apartment alterations, with the same lifecycle as the oa-work-orders register.",
+  unit_improvement: "A registered improvement on a unit: cost, who paid, board approval, lifespan and depreciation.",
+  improvement_document: "Documents proving an improvement (invoices, photos, approval letter).",
+  deficit: "A deficit (mangel) that needs fixing, on a unit or on a building's common areas.",
+  deficit_document: "Documents describing a deficit (inspection report, photos).",
+  document: "Invoices, receipts, quotes, reports and photos. The file lives in object storage; this row points to it.",
+  counterparty: "Businesses the association deals with: contractors, suppliers, utilities, the administrator.",
+  fiscal_year: "A financial year. Periods may not overlap.",
+  account: "The chart of accounts, using the administrator's account numbers.",
+  budget_line: "The budgeted amount per account per fiscal year.",
+  invoice: "A purchase invoice: the association's expenditure. The total is generated from net + VAT.",
+  invoice_line: "How an invoice is posted to accounts, optionally against one unit.",
+  charge: "What a unit owes for a period: common charges, reserve fund, a-conto, extra charges.",
+  payment: "One bank line, money in or out, with an optional receipt document.",
+  payment_allocation: "Matches a payment to the invoices or charges it settles. Allows part-payments.",
+};
+const WHY = { // how to read selected relationships
+  "ownership.sale_id": "the sale that started this ownership",
+  "deficit.resolved_by_improvement_id": "the improvement that fixed it",
+  "account.parent_id": "account groups",
+  "payment.receipt_document_id": "the receipt",
+  "invoice.document_id": "the scanned invoice",
+};
+
+const domainOf = {}; DOMAINS.forEach(d => d.tables.forEach(t => domainOf[t] = d.id));
+const T = DATA.tables, FKS = DATA.fks.map(f => ({ ...f, col: f.cols[0], tocol: f.tocols[0] }));
+FKS.forEach(f => {
+  const c = T[f.from].columns.find(c => c.name === f.col);
+  f.optional = c.null; f.assoc = f.to === "association" && f.col === "association_id";
+});
+const nCols = Object.values(T).reduce((a, t) => a + t.columns.length, 0);
+document.getElementById("stats").textContent =
+  `${Object.keys(T).length} tables · ${nCols} columns · ${FKS.length} foreign keys · PostgreSQL 16 · schemas oa + pii`;
+
+const $ = id => document.getElementById(id);
+const canvas = $("canvas"), vp = $("vp"), sizer = $("sizer"), paths = $("paths"), svg = $("edges");
+const cssVar = d => `var(--d-${d})`;
+const colorFor = t => t === "party_identity" ? cssVar("pii") : cssVar(domainOf[t]);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const shortType = t => t.replace("timestamptz", "tstz").replace("numeric", "num");
+
+// ---- build cards
+const cards = {};
+for (const d of DOMAINS) for (const name of d.tables) {
+  const t = T[name], el = document.createElement("div");
+  el.className = "tcard"; el.tabIndex = 0; el.dataset.t = name; el.style.setProperty("--c", colorFor(name));
+  el.setAttribute("role", "button"); el.setAttribute("aria-label", `Table ${name}`);
+  el.innerHTML = `<div class="thead"><span class="tname">${name}</span><span class="tschema">${t.schema}</span></div>` +
+    t.columns.map(c => {
+      const k = c.pk ? '<span class="k pk">PK</span>' : c.fk ? '<span class="k fk">FK</span>' : '<span class="k"></span>';
+      const extra = c.values ? ` <i title="${c.values.length} allowed values">▾${c.values.length}</i>` : "";
+      return `<div class="row" data-c="${c.name}">${k}<span class="n${c.null ? "" : " req"}">${c.name}</span><span class="t">${esc(shortType(c.type))}${c.null ? "?" : ""}${extra}</span></div>`;
+    }).join("");
+  canvas.appendChild(el); cards[name] = el;
+}
+
+// ---- layout
+const COLW = 260, GAP_X = 120, GAP_Y = 26, PAD = 40, HEAD = 34;
+let W = 0, H = 0;
+const heads = [];
+function layout() {
+  heads.forEach(h => h.remove()); heads.length = 0;
+  let x = PAD, maxY = 0;
+  for (const d of DOMAINS) {
+    const visible = d.tables.filter(t => !hidden.has(d.id));
+    const h = document.createElement("div"); h.className = "colhead"; h.textContent = d.label;
+    h.style.left = x + "px"; h.style.top = (PAD - 6) + "px"; h.style.setProperty("--c", cssVar(d.id));
+    canvas.appendChild(h); heads.push(h);
+    let y = PAD + HEAD - 10;
+    for (const name of d.tables) {
+      const el = cards[name];
+      el.hidden = hidden.has(d.id);
+      if (el.hidden) continue;
+      el.style.left = x + "px"; el.style.top = y + "px";
+      y += el.offsetHeight + GAP_Y;
+    }
+    maxY = Math.max(maxY, y);
+    if (visible.length) x += COLW + GAP_X; else h.remove();
+  }
+  W = x - GAP_X + PAD; H = maxY + PAD;
+  canvas.style.width = W + "px"; canvas.style.height = H + "px";
+  svg.setAttribute("width", W); svg.setAttribute("height", H);
+  drawEdges(); applyZoom();
+}
+
+// ---- edges
+function anchor(table, col) {
+  const el = cards[table], row = el.querySelector(`.row[data-c="${col}"]`);
+  return { x: el.offsetLeft, w: el.offsetWidth, y: el.offsetTop + row.offsetTop + row.offsetHeight / 2 };
+}
+function drawEdges() {
+  paths.innerHTML = "";
+  const sameColCount = {};
+  for (const f of FKS) {
+    if (cards[f.from].hidden || cards[f.to].hidden) { f.el = null; continue; }
+    const a = anchor(f.from, f.col), b = anchor(f.to, f.tocol);
+    let d;
+    if (f.from === f.to || Math.abs(a.x - b.x) < 5) {
+      const k = (sameColCount[a.x] = (sameColCount[a.x] || 0) + 1);
+      const sx = a.x + a.w, ex = b.x + b.w, out = 18 + (k % 6) * 9;
+      d = `M${sx} ${a.y} C${sx + out * 2} ${a.y}, ${ex + out * 2} ${b.y}, ${ex + 2} ${b.y}`;
+    } else if (b.x > a.x) {
+      const sx = a.x + a.w, ex = b.x, dx = Math.max(40, (ex - sx) * 0.45);
+      d = `M${sx} ${a.y} C${sx + dx} ${a.y}, ${ex - dx} ${b.y}, ${ex - 2} ${b.y}`;
+    } else {
+      const sx = a.x, ex = b.x + b.w, dx = Math.max(40, (sx - ex) * 0.45);
+      d = `M${sx} ${a.y} C${sx - dx} ${a.y}, ${ex + dx} ${b.y}, ${ex + 2} ${b.y}`;
+    }
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", d);
+    p.setAttribute("class", "edge" + (f.optional ? " opt" : "") + (f.assoc ? " assoc" : ""));
+    p.setAttribute("marker-start", "url(#many)"); p.setAttribute("marker-end", "url(#one)");
+    p.hidden = f.assoc && !$("assoc").checked;
+    paths.appendChild(p); f.el = p;
+  }
+}
+
+// ---- highlight
+function highlight(name) {
+  const linked = new Set([name]);
+  FKS.forEach(f => {
+    if (!f.el || f.el.hidden) return;
+    const on = name && (f.from === name || f.to === name);
+    f.el.classList.toggle("hot", !!on); f.el.classList.toggle("dim", !!name && !on);
+    if (on) { linked.add(f.from); linked.add(f.to); }
+  });
+  for (const [t, el] of Object.entries(cards)) {
+    el.classList.toggle("dim", !!name && !linked.has(t));
+    el.querySelectorAll(".row.hot").forEach(r => r.classList.remove("hot"));
+  }
+  if (name) FKS.forEach(f => {
+    if (!f.el || f.el.hidden) return;
+    if (f.from === name) cards[f.to].querySelector(`.row[data-c="${f.tocol}"]`).classList.add("hot");
+    if (f.to === name) cards[f.from].querySelector(`.row[data-c="${f.col}"]`).classList.add("hot");
+  });
+}
+
+// ---- detail panel
+let selected = "unit";
+function showPanel(name) {
+  selected = name;
+  Object.entries(cards).forEach(([t, el]) => el.classList.toggle("sel", t === name));
+  const t = T[name], dom = DOMAINS.find(d => d.id === domainOf[name]);
+  const out = FKS.filter(f => f.from === name), inc = FKS.filter(f => f.to === name && f.from !== name);
+  const panel = $("panel"); panel.style.setProperty("--c", colorFor(name));
+  const rel = f => `<div><button data-go="${f.to}">${f.to}</button> <span class="why">via ${f.col}${f.optional ? " (optional)" : ""}${f.onDelete ? ` · on delete ${f.onDelete.toLowerCase()}` : ""}${WHY[f.from + "." + f.col] ? ` · ${WHY[f.from + "." + f.col]}` : ""}</span></div>`;
+  const relIn = f => `<div><button data-go="${f.from}">${f.from}</button> <span class="why">.${f.col}${f.onDelete ? ` · on delete ${f.onDelete.toLowerCase()}` : ""}</span></div>`;
+  panel.innerHTML = `
+    <div class="dom">${name === "party_identity" ? "Personal data · pii schema" : dom.label}</div>
+    <h2>${t.schema}.${name}</h2>
+    <p>${esc(DESC[name] || "")}</p>
+    <h3>Columns (${t.columns.length})</h3>
+    <div class="cols">${t.columns.map(c => `
+      <div class="col"><div class="top"><span class="cn">${c.name}</span><span class="ct">${esc(c.type)}</span></div>
+        <div class="meta">
+          ${c.pk ? '<span class="tag pk">primary key</span>' : ""}
+          ${c.fk ? `<span class="tag fk" data-go="${c.fk}">→ ${c.fk}</span>` : ""}
+          ${c.unique ? '<span class="tag">unique</span>' : ""}
+          <span class="tag">${c.null ? "nullable" : "not null"}</span>
+          ${c.default ? `<span class="tag">default ${esc(c.default)}</span>` : ""}
+        </div>
+        ${c.values ? `<div class="vals">${c.values.map(v => `<span>${esc(v)}</span>`).join("")}</div>` : ""}
+      </div>`).join("")}</div>
+    ${out.length ? `<h3>References (${out.length})</h3><div class="rels">${out.map(rel).join("")}</div>` : ""}
+    ${inc.length ? `<h3>Referenced by (${inc.length})</h3><div class="rels">${inc.map(relIn).join("")}</div>` : ""}
+    ${t.checks ? `<h3>Other constraints</h3><div class="checks">${t.checks.map(c => `<code>${esc(c.replace(/::(text|numeric)/g, ""))}</code>`).join("")}</div>` : ""}
+    <p class="hint">Click a linked table name to jump to it.</p>`;
+}
+$("panel").addEventListener("click", e => {
+  const go = e.target.closest("[data-go]")?.dataset.go;
+  if (!go) return;
+  const dom = domainOf[go];
+  if (hidden.has(dom)) { hidden.delete(dom); syncLegend(); layout(); }
+  showPanel(go); scrollToCard(go); highlight(go);
+});
+function scrollToCard(name) {
+  const el = cards[name];
+  vp.scrollTo({ left: el.offsetLeft * zoom - 40, top: el.offsetTop * zoom - 40, behavior: "smooth" });
+}
+
+// ---- interactions on cards
+for (const [name, el] of Object.entries(cards)) {
+  el.addEventListener("mouseenter", () => highlight(name));
+  el.addEventListener("mouseleave", () => highlight(null));
+  el.addEventListener("focus", () => highlight(name));
+  el.addEventListener("blur", () => highlight(null));
+  el.addEventListener("click", () => { if (!moved) showPanel(name); });
+  el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showPanel(name); } });
+}
+
+// ---- legend / domain filter
+const hidden = new Set();
+function syncLegend() { document.querySelectorAll("#legend .chip").forEach(c => c.setAttribute("aria-pressed", !hidden.has(c.dataset.d))); }
+for (const d of [...DOMAINS, { id: "pii", label: "Personal data (pii)" }]) {
+  const b = document.createElement("button");
+  b.className = "chip"; b.dataset.d = d.id; b.style.setProperty("--c", cssVar(d.id));
+  b.innerHTML = `<span class="sw"></span>${d.label}`;
+  if (d.id === "pii") { b.disabled = true; b.style.cursor = "default"; b.title = "party_identity, shown in the Owners & sales column"; }
+  else b.addEventListener("click", () => {
+    hidden.has(d.id) ? hidden.delete(d.id) : hidden.add(d.id);
+    if (hidden.size === DOMAINS.length) hidden.delete(d.id);
+    syncLegend(); layout();
+  });
+  b.setAttribute("aria-pressed", "true");
+  $("legend").appendChild(b);
+}
+
+$("assoc").addEventListener("change", () => { FKS.forEach(f => { if (f.el && f.assoc) f.el.hidden = !$("assoc").checked; }); });
+
+// ---- search
+$("q").addEventListener("input", e => {
+  const q = e.target.value.trim().toLowerCase();
+  let first = null;
+  for (const [name, el] of Object.entries(cards)) {
+    const hit = q && (name.includes(q) || T[name].columns.some(c => c.name.includes(q)));
+    el.classList.toggle("match", !!hit);
+    el.classList.toggle("dim", !!q && !hit);
+    if (hit && !first && !el.hidden) first = name;
+  }
+  if (first) scrollToCard(first);
+});
+
+// ---- zoom and pan
+let zoom = 1;
+function applyZoom() {
+  canvas.style.transform = `scale(${zoom})`;
+  sizer.style.width = W * zoom + "px"; sizer.style.height = H * zoom + "px";
+  $("zlabel").textContent = Math.round(zoom * 100) + "%";
+}
+function setZoom(z, cx = vp.clientWidth / 2, cy = vp.clientHeight / 2) {
+  const px = (vp.scrollLeft + cx) / zoom, py = (vp.scrollTop + cy) / zoom;
+  zoom = Math.min(1.6, Math.max(0.25, z)); applyZoom();
+  vp.scrollLeft = px * zoom - cx; vp.scrollTop = py * zoom - cy;
+}
+const fitZoom = () => Math.max(0.25, Math.min(1, (vp.clientWidth - 8) / W));
+$("zin").onclick = () => setZoom(zoom * 1.2);
+$("zout").onclick = () => setZoom(zoom / 1.2);
+$("zfit").onclick = () => { setZoom(fitZoom()); vp.scrollTo(0, 0); };
+vp.addEventListener("wheel", e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault(); const r = vp.getBoundingClientRect();
+  setZoom(zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1), e.clientX - r.left, e.clientY - r.top);
+}, { passive: false });
+let drag = null, moved = false;
+vp.addEventListener("pointerdown", e => {
+  if (e.pointerType !== "mouse" || e.button !== 0) return;
+  drag = { x: e.clientX, y: e.clientY, l: vp.scrollLeft, t: vp.scrollTop }; moved = false;
+});
+window.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!moved && Math.hypot(dx, dy) < 4) return;
+  moved = true; vp.classList.add("drag");
+  vp.scrollLeft = drag.l - dx; vp.scrollTop = drag.t - dy;
+});
+window.addEventListener("pointerup", () => { drag = null; vp.classList.remove("drag"); setTimeout(() => moved = false, 0); });
+
+// ---- start
+function start() {
+  layout();
+  zoom = Math.max(fitZoom(), vp.clientWidth < 700 ? 0.55 : 0.5); applyZoom();
+  showPanel(selected);
+}
+(document.fonts?.ready ?? Promise.resolve()).then(start);
+</script>
