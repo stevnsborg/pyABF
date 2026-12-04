@@ -5,17 +5,24 @@ starting point, not part of the installed library.
 
 A PostgreSQL schema and a FastAPI REST API for an owners' association (*ejerforening*):
 units and unit types, pseudonymous ownership, sales with their amounts, expenditure with
-receipts and payments, and registered improvements and deficits per unit.
+receipts and payments, registered improvements and deficits per unit, and encrypted storage
+of documents (invoices, sales statements, valuations, reports) with Danish full-text search.
 
-- `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views.
+- `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views; with the migrations below 37 tables and 6 views.
 - `db/migrations/0002_documents.sql` — additive: sender details, gap-free invoice numbers, invoices to
   owners, board, meetings, agenda items, attendance and action items. See [Documents](#documents).
 - `db/migrations/0003_vat_and_valuation.sql` — additive: 25 % VAT on charges and invoices by default,
   valuation reports and the deductions (fradrag) registered on a unit. See [VAT](#vat) and
   [Valuation reports and deductions](#valuation-reports-and-deductions).
+- `db/migrations/0004_document_storage.sql` — encrypted document storage: `document` holds the
+  metadata of files encrypted in S3-compatible object storage, with classification, retention,
+  legal hold, erasure state and Danish full-text search; `document_access_log`;
+  `work_order_document`. See [6. Documents](#6-document-storage) and [docs/GDPR.md](docs/GDPR.md).
 - `db/roles.sql` — `oa_app` (the API, no access to personal data) and `oa_pii` (identity store).
 - `app/` — FastAPI + SQLAlchemy 2. Interactive docs at `/docs`.
-- `tests/` — end-to-end tests against a real PostgreSQL.
+- `tests/` — end-to-end tests against a real PostgreSQL; storage and encryption tests without it.
+- `docs/GDPR.md` — what personal data is where, legal bases, retention, rights, security measures,
+  and what is still open before production.
 - `docs/data-model.html` — interactive diagram of every table, column and foreign key. Open it in a
   browser. Rebuild it after a schema change with `python docs/extract_schema.py <database url>`.
 
@@ -103,6 +110,53 @@ board approval reference, lifespan and depreciation (same model as `pyabf.units.
 responsibility (owner / association), estimated cost and status. A deficit can be resolved by an
 improvement. Both can point to a `work_order` (same fields and lifecycle as the `oa-work-orders`
 register). `v_unit_condition` gives open deficits and remaining improvement value per unit.
+
+### 6. Document storage
+Files go through the API, which checks, reads, encrypts and stores them:
+
+```
+POST /documents (multipart PDF)
+  → is it a PDF? password-protected? active content (JavaScript, embedded files) → quarantined
+  → extract text; mask CPR numbers; count e-mails and phone numbers → classification
+  → suggest invoice fields (CVR, invoice no., dates, total) in `extracted`, for a person to confirm
+  → encrypt with a new AES-256-GCM key → object storage at assoc/<id>/<sha256>
+  → row in oa.document: metadata, encrypted key, masked text, retention date
+```
+
+| Endpoint | What it does |
+|---|---|
+| `POST /documents` | Upload a PDF (board, administrator) |
+| `GET /documents?association_id=` | Documents the caller may see (metadata) |
+| `GET /documents/search?association_id=&q=` | Danish full-text search, e.g. `q=faldstamme` finds "faldstammen" |
+| `GET /documents/{id}` · `/content` · `/text` | Metadata · the original PDF (integrity-checked) · the masked text |
+| `PATCH /documents/{id}` | Title, kind, classification, links to party/unit/year; legal hold and retention (administrator) |
+| `POST /documents/{id}/links` | Attach to an invoice, payment receipt, sale, improvement, deficit, work order, owner invoice or valuation report |
+| `POST /owner-invoices/{id}/archive` | Render an issued owner invoice as PDF and keep it here; sets `owner_invoice.document_id` |
+| `POST /documents/generated` | Render edited `/generate` data (as `POST /generate/render`) and keep the PDF, e.g. a reminder, notice, agenda or minutes |
+| `GET /documents/{id}/access-log` | Who did what with it (administrator, auditor) |
+| `GET /documents/retention-policy` · `POST /documents/retention/run` | Retention rules · run the deletion job |
+| `GET /parties/{id}/documents` · `POST /parties/{id}/documents/erasure` | GDPR access and erasure requests |
+
+Kinds: accounting (`invoice`, `receipt`, `credit_note`, `quote`, `statement`, `owner_invoice`,
+`payment_reminder`), sales and valuation (`sales_statement`, `sales_notice`, `valuation_report`),
+the building (`inspection_report`, `condition_report`, `energy_label`), agreements and governance
+(`contract`, `insurance_policy`, `agenda`, `minutes`, `bylaws`) and `letter`, `notice`, `photo`,
+`other`. Each kind has a retention rule and a starting classification (`GET /documents/retention-policy`).
+
+**Generated documents** (see [Documents](#documents)) go through the same pipeline when they are
+archived: the PDF is rendered once more from the data that was sent, checked, classified (an
+invoice or letter to an owner is `personal`), encrypted and given its retention date. For an owner
+invoice the owner (when the unit has one) becomes the document's `party_id`, so the invoice shows up
+in that owner's access request and is covered by an erasure request.
+
+Storage is any S3-compatible server. `docker-compose.yml` starts SeaweedFS (Apache-2.0); Garage
+or Ceph work the same way. `STORAGE_BACKEND=local` keeps files in a folder for development.
+
+**Who can read what.** Until real authentication is added, the caller is taken from the headers
+`X-Actor-Id` (a pseudonymous id), `X-Actor-Role` (`administrator`, `board`, `auditor`, `owner`)
+and, for owners, `X-Actor-Party`, and only when `ACTOR_HEADERS_TRUSTED=1`. The rules are in
+`app/access.py`: the board doesn't see `sensitive` documents, and owners see public documents and
+their own.
 
 ### VAT
 
@@ -192,9 +246,10 @@ curl -X POST "localhost:8000/generate/sales-notice?format=pdf" -o salg-1B.pdf \
 **Personal data in documents.** A rendered letter or invoice names the owner, so it is personal data.
 Names and addresses come only from the identity store (`PII_DATABASE_URL`); with `?personal_data=false`,
 or without that connection, they are placeholders such as `[[ejer af lejl. 3B]]`. Board members, meeting
-attendees and requesters are parties too. Generated files are not stored by the API: upload the sent
-PDF to object storage, register it in `oa.document` (new kinds `owner_invoice`, `payment_reminder`,
-`sales_notice`, `agenda`, `minutes`, `letter`, `notice`) and link it, e.g. `owner_invoice.document_id`.
+attendees and requesters are parties too. The render endpoints keep nothing. To keep the PDF that
+was sent, archive it in the encrypted document store: `POST /owner-invoices/{id}/archive`, or
+`POST /documents/generated` with the data you rendered (see [6. Documents](#6-document-storage)). A PDF
+sent from elsewhere can be uploaded with `POST /documents` and linked.
 
 ### Schema additions (`db/migrations/0002_documents.sql`)
 
@@ -210,7 +265,7 @@ than once.
 | `meeting`, `meeting_item` (with `parent_id` for 5.1, 5.2 and links to `work_order`, `deficit`, `sale`) | Agendas and, after the meeting, notes, decisions and votes per item |
 | `meeting_attendance` | Present / apologies / proxy, per party or business (administrator, auditor), unit represented |
 | `action_item` | Follow-ups from a meeting with owner, due date and status |
-| `document.kind` widened | Generated documents can be registered like scanned ones |
+| `document.kind` widened | Generated documents can be registered like scanned ones (0004 adds the storage columns) |
 
 Further changes worth considering:
 
@@ -227,6 +282,8 @@ Further changes worth considering:
 
 ## GDPR notes
 
+See [docs/GDPR.md](docs/GDPR.md) for the full description.
+
 - **Pseudonymised, not anonymous.** While `pii.party_identity` holds a row, the party UUID is
   personal data (GDPR art. 4(5)). Treat the whole database as personal data, with access control,
   encryption at rest and backups that respect erasure.
@@ -238,22 +295,38 @@ Further changes worth considering:
 - **Separation.** Run the API as `oa_app`. Enable the identity endpoints only with
   `PII_DATABASE_URL` pointing at the `oa_pii` role, ideally in a separate service with its own audit log.
 - Counterparties are businesses; a sole trader's name is still personal data.
-- Documents (invoices, photos, condition reports) can contain personal data; they live in object
-  storage, referenced by `storage_uri` and `sha256`.
+- **Documents** are encrypted before storage, classified by what they contain, kept only as long as
+  the retention policy says, and every access is logged. Erasure is two steps: first
+  `POST /parties/{id}/documents/erasure`, then `DELETE /parties/{id}/identity`.
 
 ## Run it
 
 From this folder (`database/`):
 
 ```bash
-docker compose up -d                       # PostgreSQL 16 on localhost:5432
+docker compose up -d                       # PostgreSQL 16 on :5432, SeaweedFS S3 on :8333
 psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql \
-     -f db/migrations/0002_documents.sql -f db/migrations/0003_vat_and_valuation.sql -f db/roles.sql
+     -f db/migrations/0002_documents.sql -f db/migrations/0003_vat_and_valuation.sql \
+     -f db/migrations/0004_document_storage.sql -f db/roles.sql
 pip install -r requirements.txt
 pip install -e "..[docs]"                  # optional: rendering of /generate documents (pyabf)
-export DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/oa
-uvicorn app.main:app --reload              # http://localhost:8000/docs
+cp .env.example .env                       # then set DOCUMENT_MASTER_KEY (command inside)
+set -a; . ./.env; set +a
+ACTOR_HEADERS_TRUSTED=1 uvicorn app.main:app --reload   # http://localhost:8000/docs
 ```
+
+Upload and download a PDF:
+
+```bash
+H='-H X-Actor-Id:u-admin-1 -H X-Actor-Role:administrator'
+curl $H -F association_id=1 -F kind=invoice -F title="Insurance 2026" -F issued_date=2026-01-15 \
+     -F file=@invoice.pdf http://localhost:8000/documents
+curl $H -o copy.pdf http://localhost:8000/documents/1/content
+```
+
+Upgrading an existing database: apply the migrations it doesn't have yet, in order. All of them
+can be run twice. `0004_document_storage.sql` stops if `oa.document` already has rows, because
+those pointed at unencrypted files the API cannot check: re-upload them through the API first.
 
 Tests (create and drop a database `oa_test`; skipped when PostgreSQL is not reachable). The
 repository's default `pytest` run only collects `tests/` and `README.md`, so it does not run these:
@@ -269,7 +342,8 @@ a sub-ledger for tracking, not a full double-entry system; actual expense is cou
 
 Next steps worth considering:
 1. **Migrations:** put `schema.sql` under Alembic as revision 0001.
-2. **Authentication and authorisation:** board, administrator, owner (sees own unit only).
+2. **Authentication:** replace the `X-Actor-*` headers with real login; the role rules for
+   documents are already in `app/access.py`. See the open items in `docs/GDPR.md`.
 3. **Audit log:** a trigger-based `audit.change_log` for who changed what.
 4. **Imports:** the administrator's account statement (see `pyabf.budget.load_balance_sheet_csv`),
    bank CSV for payments, BBR/OIS for units (`pyabf.ois`).

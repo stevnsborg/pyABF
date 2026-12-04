@@ -16,3 +16,11 @@ REVOKE ALL ON SCHEMA pii FROM PUBLIC, oa_app;
 GRANT USAGE ON SCHEMA pii TO oa_pii;
 GRANT SELECT, INSERT, UPDATE, DELETE ON pii.party_identity TO oa_pii;
 GRANT SELECT, UPDATE (erased_at) ON oa.party TO oa_pii;
+
+-- The access log (db/migrations/0004_document_storage.sql) is append-only for the API:
+-- it may add entries and prune old ones, but never rewrite them.
+DO $$ BEGIN
+    IF to_regclass('oa.document_access_log') IS NOT NULL THEN
+        REVOKE UPDATE ON oa.document_access_log FROM oa_app;
+    END IF;
+END $$;

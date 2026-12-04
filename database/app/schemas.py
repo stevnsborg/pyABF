@@ -250,23 +250,90 @@ class CounterpartyOut(CounterpartyIn):
     id: int
 
 
-class DocumentIn(_Base):
-    association_id: int
-    kind: Literal["invoice", "receipt", "credit_note", "quote", "statement", "inspection_report",
-                  "condition_report", "contract", "photo", "other",
-                  # 0002_documents: generated documents
-                  "owner_invoice", "payment_reminder", "sales_notice", "agenda", "minutes",
-                  "letter", "notice"]
-    title: str
-    storage_uri: str
-    sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
-    mime_type: str | None = None
-    issued_date: date | None = None
+DocumentKind = Literal[
+    # accounting material (Bookkeeping Act)
+    "invoice", "receipt", "credit_note", "quote", "statement", "owner_invoice", "payment_reminder",
+    # sales and valuation
+    "sales_statement", "sales_notice", "valuation_report",
+    # the building
+    "inspection_report", "condition_report", "energy_label",
+    # agreements and governance
+    "contract", "insurance_policy", "agenda", "minutes", "bylaws",
+    # correspondence and the rest
+    "letter", "notice", "photo", "other"]
+Classification = Literal["public", "internal", "personal", "sensitive"]
 
 
-class DocumentOut(DocumentIn):
+class DocumentOut(_Base):
+    """Metadata only. The file is at /documents/{id}/content and the text at /documents/{id}/text."""
+
     id: int
+    association_id: int
+    kind: str
+    title: str
+    status: str
+    classification: str
+    party_id: uuid.UUID | None
+    unit_id: int | None
+    fiscal_year_id: int | None
+    issued_date: date | None
+    mime_type: str
+    size_bytes: int | None
+    page_count: int | None
+    sha256: str
+    extracted: dict
+    retention_until: date | None
+    legal_hold: bool
+    supersedes_id: int | None
+    uploaded_by: str | None
     uploaded_at: datetime
+    erasure_requested_at: datetime | None
+    deleted_at: datetime | None
+
+
+class DocumentPatch(_Base):
+    title: str | None = Field(None, min_length=1, max_length=200)
+    kind: DocumentKind | None = None
+    classification: Classification | None = None
+    issued_date: date | None = None
+    party_id: uuid.UUID | None = None
+    unit_id: int | None = None
+    fiscal_year_id: int | None = None
+    retention_until: date | None = None
+    legal_hold: bool | None = None
+
+
+class DocumentLinkIn(_Base):
+    target: Literal["invoice", "payment_receipt", "sale", "improvement", "deficit", "work_order",
+                    "owner_invoice", "valuation_report"]
+    target_id: int
+
+
+class GeneratedDocumentIn(_Base):
+    """A document rendered by the API (see /generate/render), to be archived as PDF."""
+
+    association_id: int
+    render_kind: Literal["invoice", "agenda", "minutes", "sales_notice", "notice"]
+    data: dict[str, Any]
+    style: dict[str, Any] = {}
+    kind: DocumentKind | None = Field(None, description="Document kind; default from render_kind "
+                                      "(invoice -> owner_invoice). Use payment_reminder or letter as fits.")
+    title: str = Field(..., max_length=200, description="Shown in lists: no names of people")
+    classification: Classification | None = None
+    issued_date: date | None = None
+    party_id: uuid.UUID | None = None
+    unit_id: int | None = None
+    fiscal_year_id: int | None = None
+
+
+class DocumentSearchHit(_Base):
+    id: int
+    title: str
+    kind: str
+    classification: str
+    issued_date: date | None
+    rank: float
+    snippet: str | None
 
 
 class WorkOrderIn(_Base):

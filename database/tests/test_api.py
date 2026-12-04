@@ -108,12 +108,11 @@ def test_vat_defaults(client, seed):
     assert client.delete(f"/charges/{c['id'] - 1}").status_code == 204
 
 
-def test_invoice_with_receipt_and_payment(client, seed):
+def test_invoice_with_receipt_and_payment(client, seed, upload):
     a, acc = seed["a"], seed["acc"]
     insurer = ok(client.post("/counterparties", json={"association_id": a["id"], "name": "Insurer A/S",
                                                        "cvr": "87654321", "kind": "insurer"}), 201)
-    doc = ok(client.post("/documents", json={"association_id": a["id"], "kind": "invoice",
-                                              "title": "Insurance 2026", "storage_uri": "s3://bucket/inv1.pdf"}), 201)
+    doc = ok(upload(a["id"], "invoice", "Insurance 2026", ["Faktura nr. 1001", "I alt 80.000,00"]), 201)
     # Lines must balance with the header.
     bad = client.post("/invoices", json={
         "association_id": a["id"], "counterparty_id": insurer["id"], "invoice_no": "1001",
@@ -128,8 +127,7 @@ def test_invoice_with_receipt_and_payment(client, seed):
     assert inv["amount_total"] == "80000.00"
     assert len(ok(client.get(f"/reports/open-invoices?association_id={a['id']}"))) == 1
 
-    receipt = ok(client.post("/documents", json={"association_id": a["id"], "kind": "receipt",
-                                                  "title": "Bank receipt", "storage_uri": "s3://bucket/r1.pdf"}), 201)
+    receipt = ok(upload(a["id"], "receipt", "Bank receipt", ["Kvittering", "Betalt 80.000,00"]), 201)
     ok(client.post("/payments", json={
         "association_id": a["id"], "direction": "out", "amount": "80000", "paid_date": "2026-01-30",
         "counterparty_id": insurer["id"], "receipt_document_id": receipt["id"],

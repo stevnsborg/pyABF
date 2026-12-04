@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from .. import db as dbmod
 from .. import models as m
 from .. import schemas as s
+from ..access import Actor, get_actor
 from ..crud import _get_or_404
 from ..db import get_db
 from ..documents import builders as b
@@ -40,9 +41,12 @@ Format = Literal["md", "html", "pdf"]
 # --- dependencies ------------------------------------------------------------------------------
 
 def get_identities(personal_data: bool = Query(
-        True, description="Fill in names and addresses from the identity store (if configured)")
-) -> b.Identities:
-    if not personal_data or dbmod.PiiSessionLocal is None:
+        True, description="Fill in names and addresses from the identity store (if configured). "
+                          "Board and administrator only; others get placeholders."),
+        actor: Actor = Depends(get_actor)) -> b.Identities:
+    # Names and addresses are re-identification: only for those who send letters and invoices
+    # (need to know, GDPR art. 5(1)(c), 32). Owners and auditors get [[placeholders]].
+    if not personal_data or dbmod.PiiSessionLocal is None or not actor.can_write():
         return b.no_identities
 
     def lookup(ids):

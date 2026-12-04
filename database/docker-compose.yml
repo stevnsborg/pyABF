@@ -1,10 +1,23 @@
+# Local development only. Ports are bound to 127.0.0.1; credentials below are placeholders.
 services:
   db:
     image: postgres:16
     environment:
       POSTGRES_DB: oa
-      POSTGRES_PASSWORD: postgres   # local development only
-    ports: ["5432:5432"]
+      POSTGRES_PASSWORD: postgres
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
+
+  # SeaweedFS (Apache-2.0) with its S3 gateway. The API encrypts files before they get here.
+  # Check https://hub.docker.com/r/chrislusf/seaweedfs/tags and pin the current release.
+  storage:
+    image: chrislusf/seaweedfs:3.80
+    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    ports: ["127.0.0.1:8333:8333"]
+    volumes:
+      - seaweed:/data
+      - ./storage/s3.json:/etc/seaweedfs/s3.json:ro
+
 volumes:
   pgdata:
+  seaweed:

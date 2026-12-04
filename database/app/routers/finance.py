@@ -20,8 +20,6 @@ accounts = crud_router(m.Account, s.AccountIn, s.AccountOut, "/accounts", "finan
                        filters=("association_id", "kind"))
 counterparties = crud_router(m.Counterparty, s.CounterpartyIn, s.CounterpartyOut, "/counterparties",
                              "finance", filters=("association_id", "kind"))
-documents = crud_router(m.Document, s.DocumentIn, s.DocumentOut, "/documents", "documents",
-                        filters=("association_id", "kind"))
 work_orders = crud_router(m.WorkOrder, s.WorkOrderIn, s.WorkOrderOut, "/work-orders", "work orders",
                           filters=("association_id", "unit_id", "status", "type"))
 def _invoice_vat(db: Session, body: s.InvoiceIn) -> None:
@@ -176,4 +174,4 @@ def open_invoices(association_id: int, db: Session = Depends(get_db)):
     return [r._mapping for r in rows]
 
 
-routers = [extra, fiscal_years, accounts, counterparties, documents, work_orders, invoices, charges, payments]
+routers = [extra, fiscal_years, accounts, counterparties, work_orders, invoices, charges, payments]
