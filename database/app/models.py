@@ -1,10 +1,9 @@
 """SQLAlchemy models. db/schema.sql is the source of truth; these mirror it."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
-
-from datetime import time
+from typing import ClassVar
 
 from sqlalchemy import Computed, FetchedValue, ForeignKey, LargeBinary, MetaData, Numeric, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -98,7 +97,7 @@ class PartyIdentity(Base):
     """Lives in the pii schema; only reachable through the PII connection."""
 
     __tablename__ = "party_identity"
-    __table_args__ = {"schema": "pii"}
+    __table_args__: ClassVar = {"schema": "pii"}
     party_id: Mapped[uuid.UUID] = mapped_column(fk("party.id", ondelete="CASCADE"), primary_key=True)
     full_name: Mapped[str]
     email: Mapped[str | None]

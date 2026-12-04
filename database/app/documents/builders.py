@@ -516,7 +516,7 @@ class SuggestedItem:
     work_order_id: int | None = None
     deficit_id: int | None = None
     sale_id: int | None = None
-    sub_items: list["SuggestedItem"] = field(default_factory=list)
+    sub_items: list[SuggestedItem] = field(default_factory=list)
 
 
 def suggest_agenda_items(db: Session, association_id: int, on: date,
@@ -779,7 +779,8 @@ def minutes(db: Session, who: Identities, meeting_id: int) -> Draft:
         .order_by(m.Meeting.meeting_date)).first()
 
     if meeting.meeting_type in ("general", "extraordinary"):
-        signers = [label(chair) + f", {t['meeting_roles']['chair']}"] if chair else ["[[?]], " + t["meeting_roles"]["chair"]]
+        chair_role = t["meeting_roles"]["chair"]
+        signers = [f"{label(chair)}, {chair_role}" if chair else f"[[?]], {chair_role}"]
     else:
         signers = [f"{_name(idents, x.party_id, '[[?]]')}, {t['board_roles'][board[x.party_id]]}"
                    for x in att if x.party_id in board and x.attendance == "present"]

@@ -1,6 +1,4 @@
-"""
-financing.py — Financing a project with a loan, a construction credit,
-liquid assets or a mix.
+"""Financing a project with a loan, a construction credit, liquid assets or a mix.
 
 A :class:`ProjectFinancing` pays a :class:`~pyabf.project.ProjectPlan`'s
 monthly payments from three sources:
@@ -25,9 +23,6 @@ or from the bank (``credit_settlement="liquid"``).
 
 Loans are raised at ``bond_price``: to get a cash amount ``C`` the
 principal is ``C / (bond_price / 100)``.
-
-Contains:
-    ProjectFinancing — The financing of one project, simulated monthly
 """
 
 from __future__ import annotations
@@ -37,11 +32,11 @@ from typing import Literal
 
 import pandas as pd
 
+from ._validation import check_choice, check_range
 from .loan import Loan
 from .project import ProjectPlan
 
 CreditSettlement = Literal["loan", "liquid"]
-CREDIT_SETTLEMENTS: tuple[str, ...] = ("loan", "liquid")
 
 
 @dataclass
@@ -98,15 +93,11 @@ class ProjectFinancing:
     settlement_loan: Loan | None = None
 
     def __post_init__(self) -> None:
-        for name in ("loan_fraction", "credit_fraction"):
-            if not 0.0 <= getattr(self, name) <= 1.0:
-                raise ValueError(f"{name} must be between 0 and 1.")
-        if self.loan_fraction + self.credit_fraction > 1.0 + 1e-12:
-            raise ValueError("loan_fraction + credit_fraction cannot exceed 1.")
-        if self.credit_settlement not in CREDIT_SETTLEMENTS:
-            raise ValueError(
-                f"credit_settlement must be one of {CREDIT_SETTLEMENTS}, "
-                f"got {self.credit_settlement!r}.")
+        check_range("loan_fraction", self.loan_fraction, 0, 1)
+        check_range("credit_fraction", self.credit_fraction, 0, 1)
+        check_range("loan_fraction + credit_fraction",
+                    round(self.loan_fraction + self.credit_fraction, 12), 0, 1)
+        check_choice("credit_settlement", self.credit_settlement, CreditSettlement)
         if self.loan_fraction > 0 and self.loan is None:
             raise ValueError("loan_fraction > 0 needs loan terms (loan=...).")
         if (self.credit_fraction > 0 and self.credit_settlement == "loan"
@@ -116,10 +107,6 @@ class ProjectFinancing:
         for terms in (self.loan, self.settlement_loan):
             if terms is not None and 12 % terms.payments_per_year:
                 raise ValueError("A loan's payments_per_year must divide 12.")
-
-    # ------------------------------------------------------------------
-    # Amounts
-    # ------------------------------------------------------------------
 
     @property
     def liquid_fraction(self) -> float:
@@ -146,10 +133,6 @@ class ProjectFinancing:
         if self.loan_fraction == 0 or self.loan is None:
             return None
         return self._raise_loan(self.loan, self.loan_amount, self.loan.name)
-
-    # ------------------------------------------------------------------
-    # Simulation
-    # ------------------------------------------------------------------
 
     def schedule(self) -> pd.DataFrame:
         """Month-by-month simulation of the financing.
@@ -235,10 +218,6 @@ class ProjectFinancing:
         balances = ["credit_balance", "loan_balance", "bank_balance"]
         return df.groupby("year").agg(
             {**{c: "sum" for c in flows}, **{c: "last" for c in balances}})
-
-    # ------------------------------------------------------------------
-    # Results
-    # ------------------------------------------------------------------
 
     @property
     def credit_balance_at_end(self) -> float:

@@ -5,7 +5,7 @@ def make_pdf(lines: list[str], javascript: str | None = None) -> bytes:
     def esc(s: str) -> str:
         return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
-    stream = "BT /F1 11 Tf 50 780 Td 14 TL " + " ".join(f"({esc(l)}) '" for l in lines) + " ET"
+    stream = "BT /F1 11 Tf 50 780 Td 14 TL " + " ".join(f"({esc(line)}) '" for line in lines) + " ET"
     data = stream.encode("latin-1")
     catalog = "<< /Type /Catalog /Pages 2 0 R"
     if javascript:

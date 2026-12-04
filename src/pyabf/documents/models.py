@@ -1,5 +1,4 @@
-"""
-models.py — The document types and their variable contents.
+"""The document types and their variable contents.
 
 Every document is a dataclass. Its fields are the variables of the
 document's template (``templates/<kind>.md.j2``); everything else (the
@@ -22,20 +21,17 @@ from __future__ import annotations
 import datetime as dt
 import types
 from dataclasses import dataclass, field, fields, is_dataclass
-from pathlib import Path
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any, ClassVar, Union, get_args, get_origin, get_type_hints
 
 from .formatting import to_date, to_time
-from .style import HouseStyle, _load_data_file
+from .style import HouseStyle, load_data_file
 
-DateLike = Union[dt.date, str, None]
-TimeLike = Union[dt.time, str, None]
+DateLike = dt.date | str | None
+TimeLike = dt.time | str | None
 
 
-# ----------------------------------------------------------------------
-# Base class
-# ----------------------------------------------------------------------
 
 @dataclass
 class Document:
@@ -81,14 +77,10 @@ class Document:
         written = {"md": md_path}
         if pdf:
             from .render import markdown_to_pdf
-            written["pdf"] = markdown_to_pdf(md_text, base.with_suffix(".pdf"),
-                                             style, backend=backend)
+            written["pdf"] = markdown_to_pdf(md_text, base.with_suffix(".pdf"), style, backend=backend)
         return written
 
 
-# ----------------------------------------------------------------------
-# Shared parts
-# ----------------------------------------------------------------------
 
 @dataclass
 class Party:
@@ -121,9 +113,6 @@ def _meeting_name(meeting_type: str, t: dict[str, str]) -> str:
     return t[key] if key else meeting_type
 
 
-# ----------------------------------------------------------------------
-# Invoice
-# ----------------------------------------------------------------------
 
 @dataclass
 class LineItem:
@@ -236,9 +225,6 @@ class Invoice(Document):
         }
 
 
-# ----------------------------------------------------------------------
-# Agenda
-# ----------------------------------------------------------------------
 
 @dataclass
 class AgendaItem:
@@ -259,7 +245,7 @@ class AgendaItem:
     kind: str | None = None
     presenter: str | None = None
     duration: int | None = None
-    sub_items: list["AgendaItem"] = field(default_factory=list)
+    sub_items: list[AgendaItem] = field(default_factory=list)
     attachments: list[str] = field(default_factory=list)
 
 
@@ -308,16 +294,13 @@ class Agenda(_Meeting, Document):
 
     def numbered_items(self) -> list[dict[str, Any]]:
         """Items with their number and (if times are known) start time."""
-        clock = None
         start = to_time(self.start_time)
-        if start is not None:
-            clock = dt.datetime.combine(dt.date(2000, 1, 1), start)
+        clock = dt.datetime.combine(dt.date(2000, 1, 1), start) if start else None
         out = []
         for n, item in enumerate(self.items, start=1):
             started = clock.strftime("%H:%M") if clock else None
             if clock is not None:
-                clock = clock + dt.timedelta(minutes=item.duration) \
-                    if item.duration else None
+                clock = clock + dt.timedelta(minutes=item.duration) if item.duration else None
             out.append({
                 "number": str(n),
                 "start": started,
@@ -339,9 +322,6 @@ class Agenda(_Meeting, Document):
         }
 
 
-# ----------------------------------------------------------------------
-# Minutes
-# ----------------------------------------------------------------------
 
 @dataclass
 class MinutesItem:
@@ -363,7 +343,7 @@ class MinutesItem:
     votes_against: int | None = None
     votes_abstain: int | None = None
     majority: str | None = None
-    sub_items: list["MinutesItem"] = field(default_factory=list)
+    sub_items: list[MinutesItem] = field(default_factory=list)
 
     @property
     def has_vote(self) -> bool:
@@ -409,18 +389,12 @@ class Minutes(_Meeting, Document):
     signatures: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_agenda(cls, agenda: Agenda, **kwargs: Any) -> "Minutes":
+    def from_agenda(cls, agenda: Agenda, **kwargs: Any) -> Minutes:
         """Start the minutes from an agenda: same meeting, same items."""
-        items = [
-            MinutesItem(i.title, sub_items=[MinutesItem(s.title)
-                                            for s in i.sub_items])
-            for i in agenda.items
-        ]
-        base = dict(meeting_type=agenda.meeting_type, date=agenda.date,
-                    start_time=agenda.start_time, end_time=agenda.end_time,
-                    place=agenda.place, items=items)
-        base.update(kwargs)
-        return cls(**base)
+        items = [MinutesItem(i.title, sub_items=[MinutesItem(s.title) for s in i.sub_items])
+                 for i in agenda.items]
+        meeting = {f.name: getattr(agenda, f.name) for f in fields(_Meeting) if f.name != "title"}
+        return cls(**{**meeting, "items": items, **kwargs})
 
     def context(self, style: HouseStyle) -> dict[str, Any]:
         t = style.t
@@ -431,9 +405,6 @@ class Minutes(_Meeting, Document):
         }
 
 
-# ----------------------------------------------------------------------
-# Sales notice
-# ----------------------------------------------------------------------
 
 @dataclass
 class Deduction:
@@ -533,7 +504,7 @@ class SalesNotice(Document):
 
     @classmethod
     def from_unit(cls, unit: Any, unit_number: str, current_year: int,
-                  **kwargs: Any) -> "SalesNotice":
+                  **kwargs: Any) -> SalesNotice:
         """Fill in area, rooms, share value, improvements and charge from
         a :class:`~pyabf.units.CooperativeUnit`.
 
@@ -545,17 +516,16 @@ class SalesNotice(Document):
         if unit.share_value is None:
             raise ValueError("The unit's share_value is not set; compute the "
                              "share values first.")
-        data = dict(
-            unit_number=unit_number,
-            address=unit.address,
-            area=unit.area,
-            rooms=unit.rooms,
-            share_value=unit.share_value,
-            improvements=unit.improvements_value(current_year),
-            monthly_charge=(unit.annual_charge / 12) or None,
-        )
-        data.update(kwargs)
-        return cls(**data)
+        return cls(**{
+            "unit_number": unit_number,
+            "address": unit.address,
+            "area": unit.area,
+            "rooms": unit.rooms,
+            "share_value": unit.share_value,
+            "improvements": unit.improvements_value(current_year),
+            "monthly_charge": (unit.annual_charge / 12) or None,
+            **kwargs,
+        })
 
     def context(self, style: HouseStyle) -> dict[str, Any]:
         t = style.t
@@ -567,9 +537,6 @@ class SalesNotice(Document):
         }
 
 
-# ----------------------------------------------------------------------
-# Generic notice / letter
-# ----------------------------------------------------------------------
 
 @dataclass
 class Notice(Document):
@@ -597,9 +564,6 @@ class Notice(Document):
     signature: str | None = None
 
 
-# ----------------------------------------------------------------------
-# Loading from data files
-# ----------------------------------------------------------------------
 
 DOCUMENT_TYPES: dict[str, type[Document]] = {
     cls.kind: cls for cls in (Invoice, Agenda, Minutes, SalesNotice, Notice)
@@ -666,7 +630,7 @@ def load_document(path: str | Path) -> tuple[Document, HouseStyle | None]:
         ``(document, style or None)``.
     """
     path = Path(path)
-    data = _load_data_file(path)
+    data = load_data_file(path)
     style = None
     raw = data.get("style")
     if isinstance(raw, str):

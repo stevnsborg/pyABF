@@ -1,6 +1,7 @@
 """A small factory for the plain list/get/create/patch/delete endpoints."""
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -45,7 +46,7 @@ def crud_router(
 
     @router.get("/{item_id}", response_model=schema_out)
     def get_item(item_id: id_type, db: Session = Depends(get_db)):
-        return _get_or_404(db, model, item_id)
+        return get_or_404(db, model, item_id)
 
     @router.post("", response_model=schema_out, status_code=201)
     def create_item(body: schema_in, db: Session = Depends(get_db)):  # type: ignore[valid-type]
@@ -65,7 +66,7 @@ def crud_router(
 
     @router.patch("/{item_id}", response_model=schema_out)
     def update_item(item_id: id_type, body: schema_patch, db: Session = Depends(get_db)):  # type: ignore[valid-type]
-        obj = _get_or_404(db, model, item_id)
+        obj = get_or_404(db, model, item_id)
         for key, value in body.model_dump(exclude_unset=True).items():
             if key in nested:
                 raise HTTPException(422, f"'{key}' cannot be patched; use its own endpoint")
@@ -77,7 +78,7 @@ def crud_router(
     if delete:
         @router.delete("/{item_id}", status_code=204)
         def delete_item(item_id: id_type, db: Session = Depends(get_db)):
-            db.delete(_get_or_404(db, model, item_id))
+            db.delete(get_or_404(db, model, item_id))
             db.commit()
 
     return router
@@ -95,7 +96,7 @@ def _coerce(column, value: str):
         raise HTTPException(422, f"invalid value for {column.key}: {value!r}") from None
 
 
-def _get_or_404(db: Session, model: type, item_id: Any):
+def get_or_404(db: Session, model: type, item_id: Any):
     obj = db.get(model, item_id)
     if obj is None:
         raise HTTPException(404, f"{model.__name__} {item_id} not found")

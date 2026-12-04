@@ -5,8 +5,8 @@ import pytest
 
 from pyabf import CooperativeUnit, HousingCooperative, Loan
 from pyabf.valuation import (
-    DCFModel,
     DEFAULT_PARAMETERS,
+    DCFModel,
     EconomicAssumptions,
     ModernizationPlan,
     OperatingCostAssumptions,

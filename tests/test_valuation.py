@@ -1,17 +1,17 @@
 """Tests for pyabf.valuation subpackage."""
 
 import pytest
+
 from pyabf.valuation import (
-    ValuationAssumptions,
-    PropertyDescription,
-    RentAssumptions,
+    DCFModel,
+    EconomicAssumptions,
     ModernizationPlan,
     OperatingCostAssumptions,
-    EconomicAssumptions,
-    DCFModel,
+    PropertyDescription,
+    RentAssumptions,
+    ValuationAssumptions,
     ValuationReport,
     run_sensitivity,
-    compute_net_present_value,
 )
 
 
@@ -84,6 +84,10 @@ class TestSensitivityAndReport:
         assert "TOTAL PROPERTY VALUE" in text
 
 
-def test_legacy_function_warns():
-    with pytest.warns(DeprecationWarning):
-        compute_net_present_value(1, 1, 1, 1, 15)
+
+def test_report_with_sensitivity():
+    a = _assumptions()
+    report = ValuationReport(DCFModel(a).compute(), a)
+    text = report.to_text()
+    assert report.sensitivity is not None
+    assert "SENSITIVITY ANALYSIS" in text and "afkastkrav" in text

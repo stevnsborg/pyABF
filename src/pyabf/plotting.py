@@ -1,5 +1,4 @@
-"""
-plotting.py — Charts of the Monte Carlo share values (matplotlib).
+"""Charts of the Monte Carlo share values (needs matplotlib).
 
 Requires matplotlib (``pip install "pyABF[plot]"``).
 
@@ -12,14 +11,11 @@ as a cooperative (its owner-occupied residential units), a
                               intervals, median and base case
     plot_share_value_cdf    — Cumulative curve: the chance that an
                               andel's value is below a given amount
-
-Contains:
-    andel_areas, plot_share_value_ranges, plot_share_value_cdf
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -27,7 +23,6 @@ import numpy as np
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
 
-    from .cooperative import HousingCooperative
     from .valuation import MonteCarloResult
 
 # Colors: one blue ramp for the single-series range chart, categorical
@@ -43,8 +38,6 @@ BLUE_DARK = "#104281"    # median
 CATEGORICAL = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100")
 
 MAX_CDF_SERIES = len(CATEGORICAL)
-
-Areas = "HousingCooperative | Mapping[str, float] | Iterable[float]"
 
 
 def _pyplot():
@@ -156,7 +149,7 @@ def plot_share_value_ranges(
 
     scale, unit = _scale_for(p95)
     if label_median:
-        for yi, hi, med in zip(y, p95, p50):
+        for yi, hi, med in zip(y, p95, p50, strict=True):
             ax.annotate(
                 f"median {med / scale:,.2f}{unit}", (hi, yi),
                 xytext=(8, 0), textcoords="offset points", va="center",
@@ -230,7 +223,7 @@ def plot_share_value_cdf(
                     xytext=(4, 0), textcoords="offset points", va="center",
                     fontsize=8, color=INK_MUTED)
 
-    for (label, area), color in zip(rows, CATEGORICAL):
+    for (label, area), color in zip(rows, CATEGORICAL, strict=False):
         values = price * area
         ax.plot(values, prob, color=color, linewidth=2, label=label, zorder=2)
         base_prob = float(np.mean(price <= base))

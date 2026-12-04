@@ -27,7 +27,7 @@ from .. import db as dbmod
 from .. import models as m
 from .. import schemas as s
 from ..access import Actor, get_actor
-from ..crud import _get_or_404
+from ..crud import get_or_404
 from ..db import get_db
 from ..documents import builders as b
 from ..documents import rendering
@@ -292,13 +292,13 @@ def list_owner_invoices(association_id: int | None = None, unit_id: int | None =
 
 @invoices.get("/{invoice_id}", response_model=s.OwnerInvoiceOut)
 def get_owner_invoice(invoice_id: int, db: Session = Depends(get_db)):
-    return _get_or_404(db, m.OwnerInvoice, invoice_id)
+    return get_or_404(db, m.OwnerInvoice, invoice_id)
 
 
 @invoices.patch("/{invoice_id}", response_model=s.OwnerInvoiceOut)
 def patch_owner_invoice(invoice_id: int, body: s.OwnerInvoicePatch, db: Session = Depends(get_db)):
     """Cancel an invoice (its charges are released for a new one) or attach the sent PDF."""
-    inv = _get_or_404(db, m.OwnerInvoice, invoice_id)
+    inv = get_or_404(db, m.OwnerInvoice, invoice_id)
     changes = body.model_dump(exclude_unset=True)
     for key, value in changes.items():
         setattr(inv, key, value)
@@ -314,7 +314,7 @@ def patch_owner_invoice(invoice_id: int, body: s.OwnerInvoicePatch, db: Session 
 def owner_invoice_document(invoice_id: int, format: Format = "pdf", db: Session = Depends(get_db),
                            who: b.Identities = Depends(get_identities)):
     """Render an issued invoice again: same number, dates and charges."""
-    inv = _get_or_404(db, m.OwnerInvoice, invoice_id)
+    inv = get_or_404(db, m.OwnerInvoice, invoice_id)
     if not inv.charges:
         raise HTTPException(409, "The invoice has no charges (cancelled?)")
     draft = _build(lambda db, who, r: b.stored_owner_invoice(db, who, invoice_id), db, who, None)

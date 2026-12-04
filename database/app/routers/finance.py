@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from .. import schemas as s
-from ..crud import _get_or_404, crud_router
+from ..crud import crud_router, get_or_404
 from ..db import get_db
 
 fiscal_years = crud_router(m.FiscalYear, s.FiscalYearIn, s.FiscalYearOut, "/fiscal-years", "finance",
@@ -67,7 +67,7 @@ class BudgetVsActual(BaseModel):
 @extra.get("/fiscal-years/{fy_id}/budget-vs-actual", response_model=list[BudgetVsActual])
 def budget_vs_actual(fy_id: int, db: Session = Depends(get_db)):
     """Actual expense = invoice lines (excl. VAT) by invoice date; actual income = charges raised (excl. VAT)."""
-    _get_or_404(db, m.FiscalYear, fy_id)
+    get_or_404(db, m.FiscalYear, fy_id)
     rows = db.execute(text("""
         WITH fy AS (SELECT * FROM oa.fiscal_year WHERE id = :fy),
         spent AS (
@@ -115,7 +115,7 @@ def split_by_key(total: Decimal, keys: dict[int, Decimal]) -> dict[int, Decimal]
 def generate_charges(body: s.ChargeGenerate, db: Session = Depends(get_db)):
     """Raise a fiscal year's charges for every active unit, split by fordelingstal.
     `annual_amount` is excl. VAT; VAT is added at `vat_rate` (default: the association's, 25 %)."""
-    fy: m.FiscalYear = _get_or_404(db, m.FiscalYear, body.fiscal_year_id)
+    fy: m.FiscalYear = get_or_404(db, m.FiscalYear, body.fiscal_year_id)
     if fy.association_id != body.association_id or fy.closed:
         raise HTTPException(409, "Fiscal year is closed or belongs to another association")
     units = db.scalars(select(m.Unit).where(m.Unit.association_id == body.association_id,

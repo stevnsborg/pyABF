@@ -1,5 +1,4 @@
-"""
-style.py — The house style shared by every document.
+"""The house style shared by every document.
 
 A :class:`HouseStyle` holds the sender (letterhead and footer details),
 the design tokens (colours, font, page size) and the language. Every
@@ -91,7 +90,7 @@ class HouseStyle:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], base_dir: str | Path | None = None
-                  ) -> "HouseStyle":
+                  ) -> HouseStyle:
         """Build a style from a dict; unknown keys raise ``ValueError``."""
         data = dict(data)
         # Accept a [style] table or a flat file.
@@ -108,14 +107,14 @@ class HouseStyle:
         return cls(**data)
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "HouseStyle":
+    def from_file(cls, path: str | Path) -> HouseStyle:
         """Load a style from a ``.toml`` or ``.json`` file."""
         path = Path(path)
-        data = _load_data_file(path)
+        data = load_data_file(path)
         return cls.from_dict(data, base_dir=path.parent)
 
     @classmethod
-    def from_cooperative(cls, coop: Any, **kwargs: Any) -> "HouseStyle":
+    def from_cooperative(cls, coop: Any, **kwargs: Any) -> HouseStyle:
         """A style with the cooperative's name; other fields from kwargs."""
         return cls(name=coop.name, **kwargs)
 
@@ -157,7 +156,7 @@ class HouseStyle:
         return " · ".join(parts)
 
 
-def _load_data_file(path: Path) -> dict[str, Any]:
+def load_data_file(path: Path) -> dict[str, Any]:
     """Read a ``.toml`` or ``.json`` file into a dict."""
     suffix = path.suffix.lower()
     if suffix == ".toml":

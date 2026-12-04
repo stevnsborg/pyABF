@@ -25,7 +25,7 @@ class TestProjectPlan:
 
     def test_schedule_wraps_years(self):
         schedule = _plan().payment_schedule()
-        assert list(zip(schedule["year"], schedule["month"]))[:3] == [
+        assert list(zip(schedule["year"], schedule["month"], strict=False))[:3] == [
             (2026, 11), (2026, 12), (2027, 1)]
         assert (schedule["year"].iloc[-1], schedule["month"].iloc[-1]) == (2027, 8)
 

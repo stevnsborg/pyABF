@@ -1,5 +1,4 @@
-"""
-cli.py — ``pyabf-doc``: render documents from data files.
+"""``pyabf-doc``: render documents from data files.
 
     pyabf-doc kinds                                   # list document types
     pyabf-doc example invoice -o data/invoice.toml    # starter data file
@@ -64,10 +63,13 @@ def _cmd_example(args: argparse.Namespace) -> int:
     return 0
 
 
-def _style(args: argparse.Namespace, from_data: HouseStyle | None) -> HouseStyle | None:
-    if getattr(args, "style", None):
-        return HouseStyle.from_file(args.style)
-    return from_data
+def _style(args: argparse.Namespace, default: HouseStyle | None = None) -> HouseStyle | None:
+    return HouseStyle.from_file(args.style) if args.style else default
+
+
+def _write_html(path: Path, md_text: str, style: HouseStyle | None) -> Path:
+    path.write_text(markdown_to_html(md_text, style), encoding="utf-8")
+    return path
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
@@ -78,26 +80,22 @@ def _cmd_render(args: argparse.Namespace) -> int:
     if base.suffix.lower() == ".md":
         base = base.with_suffix("")
     written = document.save(base, style, pdf=args.pdf, backend=args.backend)
+    md_text = written["md"].read_text(encoding="utf-8")
     if args.html:
-        html_path = base.with_suffix(".html")
-        html_path.write_text(markdown_to_html(written["md"].read_text(
-            encoding="utf-8"), style), encoding="utf-8")
-        written["html"] = html_path
+        written["html"] = _write_html(base.with_suffix(".html"), md_text, style)
     for path in written.values():
         print(path)
-    _report_placeholders(written["md"].read_text(encoding="utf-8"))
+    _report_placeholders(md_text)
     return 0
 
 
 def _cmd_pdf(args: argparse.Namespace) -> int:
     md_path = Path(args.markdown)
-    style = _style(args, None)
+    style = _style(args)
     md_text = md_path.read_text(encoding="utf-8")
     out = Path(args.output) if args.output else md_path.with_suffix(".pdf")
     if args.html:
-        html_path = out.with_suffix(".html")
-        html_path.write_text(markdown_to_html(md_text, style), encoding="utf-8")
-        print(html_path)
+        print(_write_html(out.with_suffix(".html"), md_text, style))
     print(markdown_to_pdf(md_path, out, style, backend=args.backend))
     _report_placeholders(md_text)
     return 0

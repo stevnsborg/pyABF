@@ -3,20 +3,35 @@
 import doctest
 import importlib
 import re
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("jinja2")
 pytest.importorskip("markdown")
 
-from pyabf import CooperativeUnit, HousingCooperative, Improvement  # noqa: E402
-from pyabf.documents import (  # noqa: E402
-    DOCUMENT_TYPES, ActionItem, Agenda, AgendaItem, Deduction, HouseStyle, Invoice,
-    LineItem, Minutes, MinutesItem, Notice, Party, SalesNotice,
-    document_from_dict, load_document, markdown_to_html, render_template,
+from pyabf import CooperativeUnit, HousingCooperative, Improvement
+from pyabf.documents import (
+    DOCUMENT_TYPES,
+    ActionItem,
+    Agenda,
+    AgendaItem,
+    Deduction,
+    HouseStyle,
+    Invoice,
+    LineItem,
+    Minutes,
+    MinutesItem,
+    Notice,
+    Party,
+    SalesNotice,
+    cli,
+    document_from_dict,
+    load_document,
+    markdown_to_html,
+    render_template,
 )
-from pyabf.documents import cli  # noqa: E402
-from pyabf.documents.render import TEMPLATE_DIR  # noqa: E402
+from pyabf.documents.render import TEMPLATE_DIR
 
 
 @pytest.fixture
@@ -283,3 +298,193 @@ def test_pdf_export(style, tmp_path):
     # a reviewed .md file exports too
     assert cli.main(["pdf", str(files["md"]), "-o", str(tmp_path / "b.pdf")]) == 0
     assert (tmp_path / "b.pdf").read_bytes().startswith(b"%PDF")
+
+
+class TestRenderEdges:
+    def test_cell_filter(self):
+        assert render_template("{{ a | cell }}|{{ b | cell }}", {"a": None, "b": "x|y\nz"}) == "|x\\|y<br>z\n"
+
+    def test_template_text_too_long_for_a_path(self):
+        text = "{{ style.name }} " + "x" * 5000
+        assert render_template(text, {}).startswith("Foreningen x")
+
+    def test_date_filter_passes_text_through(self):
+        assert render_template("{{ v | date }} / {{ w | date }}", {"v": "Snarest", "w": "2026-12-04"}) \
+            == "Snarest / 4. december 2026\n"
+
+    @pytest.mark.parametrize(("color", "expected"), [("#000", "#808080"), ("navy", "#f3f4f6")])
+    def test_tint(self, color, expected):
+        from pyabf.documents.render import _tint
+        assert _tint(color, 0.5) == expected
+
+    def test_html_title_logo_and_extra_css(self, tmp_path):
+        (tmp_path / "extra.css").write_text("p { color: red; }", encoding="utf-8")
+        (tmp_path / "logo.png").write_bytes(b"\x89PNG")
+        style = HouseStyle(name="A/B Logo", extra_css="extra.css", logo="logo.png", base_dir=str(tmp_path))
+        page = markdown_to_html("No heading here.", style)
+        assert "<title>A/B Logo</title>" in page
+        assert "p { color: red; }" in page
+        assert (tmp_path / "logo.png").as_uri() in page
+
+    def test_unknown_backend(self, tmp_path):
+        from pyabf.documents import html_to_pdf
+        with pytest.raises(ValueError, match="backend"):
+            html_to_pdf("<p>x</p>", tmp_path / "x.pdf", backend="word")
+
+    def test_no_backend_available(self, tmp_path, monkeypatch):
+        import sys
+
+        from pyabf.documents import html_to_pdf
+        monkeypatch.setitem(sys.modules, "weasyprint", None)
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", None)
+        with pytest.raises(RuntimeError, match="No PDF backend"):
+            html_to_pdf("<p>x</p>", tmp_path / "x.pdf")
+        with pytest.raises(RuntimeError, match="weasyprint"):
+            html_to_pdf("<p>x</p>", tmp_path / "x.pdf", backend="weasyprint")
+        with pytest.raises(RuntimeError, match="chromium"):
+            html_to_pdf("<p>x</p>", tmp_path / "x.pdf", backend="chromium")
+
+    def test_chromium_backend(self, tmp_path, monkeypatch):
+        import sys
+        import types
+
+        from pyabf.documents import html_to_pdf
+        calls = {}
+
+        class Page:
+            def goto(self, uri):
+                calls["html"] = Path(uri.removeprefix("file://")).read_text(encoding="utf-8")
+
+            def pdf(self, path, **kw):
+                Path(path).write_bytes(b"%PDF-fake")
+
+        class Browser:
+            def new_page(self):
+                return Page()
+
+            def close(self):
+                calls["closed"] = True
+
+        def launch(executable_path):
+            calls["exe"] = executable_path
+            return Browser()
+
+        class Playwright:
+            chromium = types.SimpleNamespace(launch=launch)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        module = types.ModuleType("playwright.sync_api")
+        module.sync_playwright = Playwright
+        monkeypatch.setitem(sys.modules, "playwright.sync_api", module)
+        monkeypatch.setenv("PYABF_CHROMIUM", "/opt/chrome")
+        out = html_to_pdf("<p>x</p>", tmp_path / "sub" / "x.pdf", backend="chromium")
+        assert out.read_bytes() == b"%PDF-fake"
+        assert calls == {"html": "<p>x</p>", "exe": "/opt/chrome", "closed": True}
+
+
+class TestFormattingEdges:
+    def test_empty_values(self):
+        from pyabf.documents import format_money
+        from pyabf.documents.formatting import format_time, to_date, to_time
+        assert format_money(None) == ""
+        assert to_date("") is None and to_time(None) is None
+        assert format_time(None) == "" and format_time("19:00") == "19:00"
+
+    def test_date_and_time_objects(self):
+        import datetime as dt
+
+        from pyabf.documents import format_date
+        from pyabf.documents.formatting import format_time, to_date, to_time
+        assert to_date(dt.datetime(2026, 12, 4, 10, 0)) == dt.date(2026, 12, 4)
+        assert to_time(dt.time(19, 30)) == dt.time(19, 30)
+        assert format_time(dt.time(9, 5)) == "09:05"
+        assert format_date(None) == ""
+        assert format_date("2026-12-04", language="en") == "4 December 2026"
+
+
+class TestStyleAndLoading:
+    def test_style_table_and_single_address_line(self, tmp_path):
+        style = HouseStyle.from_dict({"style": {"name": "A/B Tabel"}, "address_lines": "Vej 1"})
+        assert style.name == "A/B Tabel" and style.address_lines == ["Vej 1"]
+        assert style.resolve("") is None
+        assert style.resolve("logo.png") == Path("logo.png")
+
+    def test_from_cooperative(self):
+        style = HouseStyle.from_cooperative(HousingCooperative(name="A/B Coop"), language="en")
+        assert style.name == "A/B Coop" and style.t["invoice"] == "Invoice"
+
+    def test_json_and_unsupported_files(self, tmp_path):
+        (tmp_path / "style.json").write_text('{"name": "A/B Json"}', encoding="utf-8")
+        assert HouseStyle.from_file(tmp_path / "style.json").name == "A/B Json"
+        (tmp_path / "style.yaml").write_text("name: x", encoding="utf-8")
+        with pytest.raises(ValueError, match="Unsupported"):
+            HouseStyle.from_file(tmp_path / "style.yaml")
+
+    @pytest.mark.parametrize("style_value", ['"style.toml"', '{ name = "A/B Inline" }'])
+    def test_document_with_style(self, tmp_path, style_value):
+        (tmp_path / "style.toml").write_text('name = "A/B Inline"\n', encoding="utf-8")
+        (tmp_path / "notice.toml").write_text(
+            f'kind = "notice"\ntitle = "Vand"\nstyle = {style_value}\n'
+            '[recipient]\nname = "Jens"\n', encoding="utf-8")
+        doc, style = load_document(tmp_path / "notice.toml")
+        assert style.name == "A/B Inline" and doc.recipient == Party("Jens")
+
+    def test_optional_dataclass_field_may_be_none(self):
+        assert document_from_dict({"kind": "notice", "title": "x", "recipient": None}).recipient is None
+
+    def test_document_to_html_and_pdf(self, style, tmp_path, monkeypatch):
+        from pyabf.documents import render
+        notice = Notice("Vandet lukkes", body="I morgen.")
+        assert "<h1" in notice.to_html(style)
+        written = []
+        monkeypatch.setattr(render, "html_to_pdf",
+                            lambda html, path, backend, base_url: written.append(Path(path)) or Path(path))
+        assert notice.to_pdf(tmp_path / "n.pdf", style) == tmp_path / "n.pdf"
+        files = notice.save(tmp_path / "n.md", style, pdf=True)
+        assert files == {"md": tmp_path / "n.md", "pdf": tmp_path / "n.pdf"}
+
+
+class TestCliEdges:
+    def test_unknown_example(self, capsys):
+        assert cli.main(["example", "nope"]) == 2
+        assert "Unknown kind" in capsys.readouterr().err
+
+    def test_example_to_stdout(self, capsys):
+        assert cli.main(["example", "notice"]) == 0
+        assert 'kind = "notice"' in capsys.readouterr().out
+
+    def test_render_md_output_and_html(self, tmp_path, capsys):
+        data = tmp_path / "n.toml"
+        data.write_text('kind = "notice"\ntitle = "Vand"\n', encoding="utf-8")
+        style = tmp_path / "style.toml"
+        style.write_text('name = "A/B Cli"\n', encoding="utf-8")
+        out = tmp_path / "out" / "brev.md"
+        assert cli.main(["render", str(data), "-o", str(out), "--html", "--style", str(style)]) == 0
+        assert "A/B Cli" in (tmp_path / "out" / "brev.html").read_text(encoding="utf-8")
+        assert out.exists()
+
+    def test_pdf_with_html_preview(self, tmp_path, monkeypatch, capsys):
+        md = tmp_path / "n.md"
+        md.write_text("# Hej\n", encoding="utf-8")
+        monkeypatch.setattr(cli, "markdown_to_pdf", lambda src, out, style, backend: out)
+        assert cli.main(["pdf", str(md), "--html"]) == 0
+        assert (tmp_path / "n.html").exists()
+        assert capsys.readouterr().out.split() == [str(tmp_path / "n.html"), str(tmp_path / "n.pdf")]
+
+    def test_errors_are_reported(self, tmp_path, capsys):
+        assert cli.main(["render", str(tmp_path / "missing.toml")]) == 1
+        assert capsys.readouterr().err.startswith("error:")
+
+    def test_module_entry_point(self, monkeypatch, capsys):
+        import runpy
+        import sys
+        monkeypatch.setattr(sys, "argv", ["pyabf-doc", "kinds"])
+        with pytest.raises(SystemExit) as exit_info:
+            runpy.run_module("pyabf.documents", run_name="__main__")
+        assert exit_info.value.code == 0
+        assert "invoice" in capsys.readouterr().out

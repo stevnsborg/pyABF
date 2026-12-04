@@ -1,31 +1,20 @@
-"""
-monte_carlo.py — Monte Carlo simulation of the DCF valuation.
+"""Monte Carlo simulation of the DCF valuation.
 
-Each selected input parameter is drawn independently from a normal
-distribution centred on its base-case value, the DCF model is re-run for
-every draw, and the resulting distribution of property values is
-returned.
-
+Each selected parameter is drawn independently from a normal distribution
+around its base-case value and the DCF model is re-run for every draw.
 Default spread (one standard deviation):
 
-    - Amounts (DKK, DKK/m², m², ...): 2.5 % of the base value
-    - Rates / percentages (``*_rate``, ``*_return``, ``*_pct``,
-      ``*_fraction``): 0.25 percentage points absolute (``0.0025``)
+- amounts (DKK, DKK/m², m², ...): 2.5 % of the base value;
+- rates (``*_rate``, ``*_return``, ``*_pct``, ``*_fraction``): 0.25
+  percentage points.
 
-Parameters are addressed by their dotted path inside
+Parameters are dotted paths into
 :class:`~pyabf.valuation.ValuationAssumptions`, e.g.
-``"economic.required_real_return"`` or ``"rent.modernized_rent_per_sqm"``.
+``"economic.required_real_return"``::
 
-Example:
-    >>> from pyabf.valuation import run_monte_carlo
-    >>> mc = run_monte_carlo(assumptions, n_samples=1000, seed=1)
-    >>> mc.summary()                      # mean, std, percentiles
-    >>> mc.samples                        # one row per draw (DataFrame)
-
-Contains:
-    ParameterDistribution — A normally distributed input parameter
-    MonteCarloResult      — The sampled inputs and outputs
-    run_monte_carlo       — Run the simulation
+    mc = run_monte_carlo(assumptions, n_samples=1000, seed=1)
+    mc.summary()      # mean, std, percentiles per output
+    mc.samples        # one row per draw
 """
 
 from __future__ import annotations
@@ -38,6 +27,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .._validation import unique
 from .assumptions import ValuationAssumptions
 from .dcf_model import DCFModel
 
@@ -73,28 +63,40 @@ def is_rate_parameter(path: str) -> bool:
     return path.rsplit(".", 1)[-1].endswith(RATE_SUFFIXES)
 
 
-def set_parameter(obj: Any, path: str, value: float) -> None:
-    """Set the value at a dotted attribute path (in place)."""
+def _parent(obj: Any, path: str) -> tuple[Any, str]:
+    """The object holding the attribute at a dotted ``path``, and its name."""
     *parents, name = path.split(".")
     for part in parents:
         obj = getattr(obj, part)
     if not hasattr(obj, name):
         raise AttributeError(f"Unknown parameter '{path}'.")
-    setattr(obj, name, value)
+    return obj, name
+
+
+def set_parameter(obj: Any, path: str, value: float) -> None:
+    """Set the value at a dotted attribute path (in place)."""
+    setattr(*_parent(obj, path), value)
+
+
+def with_parameters(assumptions: ValuationAssumptions,
+                    values: Mapping[str, float]) -> ValuationAssumptions:
+    """A deep copy of ``assumptions`` with ``{path: value}`` set."""
+    a = deepcopy(assumptions)
+    for path, value in values.items():
+        set_parameter(a, path, float(value))
+    return a
 
 
 def _base_value(assumptions: ValuationAssumptions, path: str) -> float:
-    """Base-case value of a parameter in ``assumptions``."""
+    """Base-case value of a parameter (the operating total resolves the lines)."""
     if path == "operating.total_operating_cost":
-        # Resolves the breakdown when no explicit total is set.
         return float(assumptions.total_operating_cost)
-    *parents, name = path.split(".")
-    obj: Any = assumptions
-    for part in parents:
-        obj = getattr(obj, part)
-    if not hasattr(obj, name):
-        raise AttributeError(f"Unknown parameter '{path}'.")
-    return float(getattr(obj, name))
+    return float(getattr(*_parent(assumptions, path)))
+
+
+def make_rng(seed: int | np.random.Generator | None) -> np.random.Generator:
+    """A generator from a seed (or the generator itself)."""
+    return seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
 
 
 @dataclass(frozen=True)
@@ -130,16 +132,10 @@ class ParameterDistribution:
             rel_std: Relative std for amounts (fraction of the mean).
             rate_abs_std: Absolute std for rates.
         """
-        is_rate = (
-            is_rate_parameter(self.path) if self.is_rate is None else self.is_rate
-        )
+        is_rate = is_rate_parameter(self.path) if self.is_rate is None else self.is_rate
         mean = base_value if self.mean is None else self.mean
-        if self.std is not None:
-            std = self.std
-        elif is_rate:
-            std = rate_abs_std
-        else:
-            std = rel_std * abs(mean)
+        std = self.std if self.std is not None else (
+            rate_abs_std if is_rate else rel_std * abs(mean))
         if std < 0:
             raise ValueError(f"std for '{self.path}' must be >= 0.")
         return replace(self, mean=float(mean), std=float(std), is_rate=is_rate)
@@ -174,9 +170,7 @@ def normalize_parameters(
             p if isinstance(p, ParameterDistribution) else ParameterDistribution(p)
             for p in parameters
         ]
-    paths = [d.path for d in dists]
-    if len(set(paths)) != len(paths):
-        raise ValueError("Each parameter may only be selected once.")
+    unique("parameter", (d.path for d in dists))
     return dists
 
 
@@ -205,8 +199,8 @@ class MonteCarloResult:
         parameters: The resolved parameter distributions (mean/std set).
         samples: One row per draw: the sampled parameters followed by the
             output columns (``total_value``, ``pv_budget_period``, ...
-            and, when run through a cooperative, ``debt_market_value``,
-            ``equity`` and ``share_price``).
+            and, when run through a cooperative, ``mortgage_debt``,
+            ``equity``, ``share_equity`` and ``share_price``).
         base_values: The outputs of the un-perturbed base case,
             keyed like the output columns.
         n_samples: Number of draws.
@@ -358,13 +352,8 @@ def simulate_valuations(
         DataFrame with the :data:`VALUATION_OUTPUTS` columns, aligned with
         ``samples``.
     """
-    paths = list(samples.columns)
-    rows = []
-    for draw in samples.itertuples(index=False, name=None):
-        a = deepcopy(assumptions)
-        for path, value in zip(paths, draw):
-            set_parameter(a, path, float(value))
-        rows.append(_valuation_outputs(a))
+    rows = [_valuation_outputs(with_parameters(assumptions, draw))
+            for draw in samples.to_dict("records")]
     return pd.DataFrame(rows, index=samples.index,
                         columns=list(VALUATION_OUTPUTS))
 
@@ -403,9 +392,8 @@ def run_monte_carlo(
         amount is practically impossible, but a required real return at
         or below zero gives a terminal value of 0 (see ``DCFModel``).
     """
-    rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
     dists = resolve_parameters(assumptions, parameters, rel_std, rate_abs_std)
-    samples = draw_samples(dists, n_samples, rng)
+    samples = draw_samples(dists, n_samples, make_rng(seed))
     outputs = simulate_valuations(assumptions, samples)
     return MonteCarloResult(
         parameters=tuple(dists),

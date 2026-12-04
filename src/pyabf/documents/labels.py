@@ -1,5 +1,4 @@
-"""
-labels.py — Fixed words used by the document templates, per language.
+"""Fixed words used by the document templates, per language.
 
 Templates refer to labels as ``t.invoice``, ``t.due_date`` and so on, so
 the same template renders in Danish (``"da"``, the default) or English

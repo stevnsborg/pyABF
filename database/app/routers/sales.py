@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from .. import schemas as s
-from ..crud import _get_or_404, crud_router
+from ..crud import crud_router, get_or_404
 from ..db import get_db
 
 views = APIRouter(prefix="/sales", tags=["sales"])
@@ -33,7 +33,7 @@ def sales_summary(association_id: int | None = None, unit_type: str | None = Non
 def complete_sale(sale_id: int, db: Session = Depends(get_db)):
     """Mark a sale completed and move ownership on the takeover date:
     sellers' ownership ends, buyers' ownership starts (linked to this sale)."""
-    sale: m.Sale = _get_or_404(db, m.Sale, sale_id)
+    sale: m.Sale = get_or_404(db, m.Sale, sale_id)
     if sale.status != "agreed":
         raise HTTPException(409, f"Sale is {sale.status}")
     if not any(p.role == "buyer" for p in sale.parties):
@@ -69,7 +69,7 @@ amounts = APIRouter(prefix="/sales/{sale_id}/amounts", tags=["sales"])
 
 @amounts.post("", response_model=s.SaleAmountOut, status_code=201)
 def add_amount(sale_id: int, body: s.SaleAmountIn, db: Session = Depends(get_db)):
-    _get_or_404(db, m.Sale, sale_id)
+    get_or_404(db, m.Sale, sale_id)
     obj = m.SaleAmount(sale_id=sale_id, **body.model_dump())
     db.add(obj)
     db.commit()
@@ -90,7 +90,7 @@ parties = APIRouter(prefix="/sales/{sale_id}/parties", tags=["sales"])
 
 @parties.post("", response_model=s.SalePartyIn, status_code=201)
 def add_party(sale_id: int, body: s.SalePartyIn, db: Session = Depends(get_db)):
-    sale = _get_or_404(db, m.Sale, sale_id)
+    sale = get_or_404(db, m.Sale, sale_id)
     if sale.status != "agreed":
         raise HTTPException(409, "Parties can only change while the sale is 'agreed'")
     obj = m.SaleParty(sale_id=sale_id, **body.model_dump())

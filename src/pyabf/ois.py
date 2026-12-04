@@ -1,5 +1,4 @@
-"""
-ois.py — Fetch unit data for a property from OIS.dk by BFE number.
+"""Units and floors of a property from OIS.dk, by BFE number.
 
 OIS (Den Offentlige Informationsserver, https://www.ois.dk) exposes BBR
 data for every Danish property.  Given a BFE number (the unique id of a
@@ -33,14 +32,6 @@ Example (requires network access)::
 
 Basements and roof floors (tagetager) are not units in BBR; fetch them
 with :func:`fetch_floors` and filter on ``OISFloor.kind``.
-
-Contains:
-    OISUnit      — A BBR unit as fetched from OIS
-    OISFloor     — A BBR floor (basement, roof floor, ...) as fetched from OIS
-    OISClient    — Minimal HTTP client for the OIS API
-    OISError     — Raised when a lookup fails
-    fetch_units  — Fetch the units for one or more BFE numbers
-    fetch_floors — Fetch the floors for one or more BFE numbers
 """
 
 from __future__ import annotations
@@ -50,11 +41,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Literal
+from typing import Any, Literal
 
-from .units import Unit, CooperativeUnit, CommercialUnit
-
+from .units import CommercialUnit, CooperativeUnit, Unit
 
 DEFAULT_BASE_URL = "https://www.ois.dk"
 
@@ -74,8 +65,17 @@ def _to_int(value: Any, default: int = 0) -> int:
     return int(value)
 
 
+class _BBRRecord:
+    status: str
+
+    @property
+    def is_active(self) -> bool:
+        """False if BBR marks the record as closed, historic or erroneous."""
+        return self.status not in INACTIVE_STATUSES
+
+
 @dataclass
-class OISUnit:
+class OISUnit(_BBRRecord):
     """A BBR unit (enhed) as fetched from OIS.
 
     Attributes:
@@ -112,11 +112,6 @@ class OISUnit:
     def is_residential(self) -> bool:
         """True if the BBR usage code is a housing code (1xx)."""
         return self.usage_code.startswith("1")
-
-    @property
-    def is_active(self) -> bool:
-        """False if BBR marks the unit as closed, historic or erroneous."""
-        return self.status not in INACTIVE_STATUSES
 
     @classmethod
     def from_record(cls, bfe: int, record: dict[str, Any]) -> OISUnit:
@@ -163,7 +158,7 @@ _FLOOR_KINDS: dict[str, FloorKind] = {"0": "floor", "1": "roof", "2": "basement"
 
 
 @dataclass
-class OISFloor:
+class OISFloor(_BBRRecord):
     """A BBR floor (etage) of a building, e.g. a basement or roof floor.
 
     Basements and roof floors (tagetager) are not units in BBR, so they
@@ -202,11 +197,6 @@ class OISFloor:
     basement_commercial_area: float
     status: str
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
-
-    @property
-    def is_active(self) -> bool:
-        """False if BBR marks the floor as closed, historic or erroneous."""
-        return self.status not in INACTIVE_STATUSES
 
     @classmethod
     def from_record(
@@ -360,59 +350,33 @@ class OISClient:
         return sorted(result, key=lambda f: (f.building_number or 0, f.floor))
 
 
-def fetch_floors(
-    bfe_numbers: Iterable[int],
-    client: OISClient | None = None,
-    include_inactive: bool = False,
-) -> list[OISFloor]:
-    """Fetch the BBR floors for one or more BFE numbers.
-
-    Filter on :attr:`OISFloor.kind` to get e.g. only basements and roof
-    floors.
-
-    Args:
-        bfe_numbers: BFE numbers to look up.
-        client: Client to use; a default :class:`OISClient` if omitted.
-        include_inactive: Forwarded to :meth:`OISClient.get_floors`.
-
-    Returns:
-        List of OISFloor in the order the BFE numbers were given.
-    """
+def _fetch(method: str, bfe_numbers: Iterable[int], client: OISClient | None,
+           include_inactive: bool) -> list[Any]:
+    """Call ``client.<method>`` per BFE; keep the first of each BBR id, in order."""
     client = client or OISClient()
-    seen: set[str] = set()
-    result: list[OISFloor] = []
+    found: dict[str, Any] = {}
     for bfe in bfe_numbers:
-        for floor in client.get_floors(bfe, include_inactive=include_inactive):
-            if floor.bbr_id not in seen:
-                seen.add(floor.bbr_id)
-                result.append(floor)
-    return result
+        for item in getattr(client, method)(bfe, include_inactive=include_inactive):
+            found.setdefault(item.bbr_id, item)
+    return list(found.values())
 
 
-def fetch_units(
-    bfe_numbers: Iterable[int],
-    client: OISClient | None = None,
-    include_inactive: bool = False,
-) -> list[OISUnit]:
-    """Fetch the BBR units for one or more BFE numbers.
+def fetch_units(bfe_numbers: Iterable[int], client: OISClient | None = None,
+                include_inactive: bool = False) -> list[OISUnit]:
+    """The BBR units of one or more BFE numbers, in the order given.
 
-    Units that appear under more than one BFE (e.g. a samlet fast ejendom
-    and one of its ejerlejligheder) are returned only once.
-
-    Args:
-        bfe_numbers: BFE numbers to look up.
-        client: Client to use; a default :class:`OISClient` if omitted.
-        include_inactive: Forwarded to :meth:`OISClient.get_units`.
-
-    Returns:
-        List of OISUnit in the order the BFE numbers were given.
+    A unit under more than one BFE (a samlet fast ejendom and one of its
+    ejerlejligheder) is returned once. ``client`` defaults to a new
+    :class:`OISClient`; ``include_inactive`` also returns closed units.
     """
-    client = client or OISClient()
-    seen: set[str] = set()
-    result: list[OISUnit] = []
-    for bfe in bfe_numbers:
-        for unit in client.get_units(bfe, include_inactive=include_inactive):
-            if unit.bbr_id not in seen:
-                seen.add(unit.bbr_id)
-                result.append(unit)
-    return result
+    return _fetch("get_units", bfe_numbers, client, include_inactive)
+
+
+def fetch_floors(bfe_numbers: Iterable[int], client: OISClient | None = None,
+                 include_inactive: bool = False) -> list[OISFloor]:
+    """The BBR floors of one or more BFE numbers, in the order given.
+
+    Filter on :attr:`OISFloor.kind` for basements and roof floors.
+    Arguments as :func:`fetch_units`.
+    """
+    return _fetch("get_floors", bfe_numbers, client, include_inactive)

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from .. import schemas as s
-from ..crud import _get_or_404, crud_router
+from ..crud import crud_router, get_or_404
 from ..db import get_db
 
 reports = crud_router(m.ValuationReport, s.ValuationReportIn, s.ValuationReportOut, "/valuation-reports",
@@ -38,7 +38,7 @@ def registered_deductions(db: Session, unit_id: int) -> s.UnitDeductions:
 def unit_deductions(unit_id: int, db: Session = Depends(get_db)):
     """Deductions registered on the unit (andel) from its latest final valuation report,
     excluding items that have been remedied or waived."""
-    _get_or_404(db, m.Unit, unit_id)
+    get_or_404(db, m.Unit, unit_id)
     return registered_deductions(db, unit_id)
 
 
@@ -53,12 +53,12 @@ def apply_to_sale(report_id: int, sale_id: int | None = None,
     (deductions as kind 'deduction'; with kinds=improvement / chattels also those).
     Amounts copied earlier from a valuation report are replaced, so this can be repeated
     when an item is remedied or the report is superseded."""
-    report: m.ValuationReport = _get_or_404(db, m.ValuationReport, report_id)
+    report: m.ValuationReport = get_or_404(db, m.ValuationReport, report_id)
     if report.status != "final":
         raise HTTPException(409, f"The report is {report.status}; only a final report can be applied")
     if (sale_id or report.sale_id) is None:
         raise HTTPException(422, "Give sale_id, or link the report to a sale")
-    sale: m.Sale = _get_or_404(db, m.Sale, sale_id or report.sale_id)
+    sale: m.Sale = get_or_404(db, m.Sale, sale_id or report.sale_id)
     if sale.unit_id != report.unit_id:
         raise HTTPException(422, "The report and the sale are for different units")
     if sale.status != "agreed":

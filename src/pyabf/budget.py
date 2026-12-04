@@ -1,61 +1,37 @@
-"""
-budget.py — Budget tracking, balance-sheet import, and next-year budget
-suggestions for a housing cooperative.
+"""Budgets, actuals from a trial-balance export, and next year's budget.
 
-The module is generic: account-number-to-budget-category mappings and the
-chart of accounts are supplied at instantiation time so the same code works
-for any Danish andelsboligforening regardless of bookkeeping layout.
+Sign convention: amounts follow the bookkeeping convention of Danish
+trial-balance exports, expenses positive and income negative. Enter budget
+lines the same way (rent income as ``budgeted=-4_385_000``) so actuals can
+be compared directly.
 
-Contains:
-    BudgetLineItem     — One budget line (name + budgeted amount)
-    BudgetCategory     — A named group of line items (income or expense)
-    Budget             — A complete annual budget with categories
-    AccountMapping     — Maps bookkeeping account numbers to budget lines
-    BalanceSheetRow    — One row from an imported balance/trial-balance CSV
-    BudgetTracker      — Compares budget vs. actuals and suggests next year
-
-Helper functions:
-    parse_danish_number     — Parse '1.234,56' style numbers
-    load_balance_sheet_csv  — Read a trial-balance CSV export
-
-Sign convention:
-    Amounts follow the bookkeeping convention used in most Danish
-    trial-balance exports: expenses are positive and income is negative.
-    Budget line items should be entered the same way (e.g. rent income
-    as ``budgeted=-4_385_000``) so that actuals from the balance sheet
-    can be compared directly.
+Which account numbers belong to which budget line is up to the caller
+(:class:`AccountMapping`), so any chart of accounts works.
 """
 
 from __future__ import annotations
 
 import csv
-import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import IO
 
 
-# ---------------------------------------------------------------------------
-# Core budget data structures
-# ---------------------------------------------------------------------------
-
 class CategoryType(Enum):
-    """Whether a budget category is income or expense."""
     INCOME = "income"
     EXPENSE = "expense"
 
 
 @dataclass
 class BudgetLineItem:
-    """A single named line in the budget.
+    """One budget line.
 
     Attributes:
-        key: Machine-readable identifier (e.g. 'property_tax')
-        name: Human-readable label (e.g. 'Ejendomsskatter')
-        budgeted: The budgeted amount for the year (positive = expense,
-                  negative = income — sign follows accounting convention)
-        actual: The year-to-date actual amount (updated from a balance sheet)
+        key: Identifier (``"property_tax"``).
+        name: Label (``"Ejendomsskatter"``).
+        budgeted: Budgeted amount for the year (expense +, income −).
+        actual: Year-to-date actual, set from a balance sheet.
     """
 
     key: str
@@ -65,27 +41,18 @@ class BudgetLineItem:
 
     @property
     def variance(self) -> float:
-        """Actual minus budgeted.  Positive = over budget for expenses."""
+        """Actual − budgeted (positive = over budget for an expense)."""
         return self.actual - self.budgeted
 
     @property
     def utilisation(self) -> float | None:
-        """Actual as a fraction of budget.  None when budget is zero."""
-        if self.budgeted == 0.0:
-            return None
-        return self.actual / self.budgeted
+        """Actual / budgeted; ``None`` when nothing is budgeted."""
+        return self.actual / self.budgeted if self.budgeted else None
 
 
 @dataclass
 class BudgetCategory:
-    """A named group of budget lines (e.g. 'Driftsudgifter').
-
-    Attributes:
-        key: Machine-readable identifier
-        name: Human-readable label
-        category_type: Whether this is income or expense
-        items: Ordered dict of line items keyed by their ``key``
-    """
+    """A group of budget lines (``"Driftsudgifter"``), keyed by line key."""
 
     key: str
     name: str
@@ -93,37 +60,33 @@ class BudgetCategory:
     items: dict[str, BudgetLineItem] = field(default_factory=dict)
 
     def add_item(self, item: BudgetLineItem) -> None:
-        """Add (or replace) a line item, keyed by ``item.key``."""
+        """Add or replace a line."""
         self.items[item.key] = item
 
     @property
     def total_budgeted(self) -> float:
-        """Sum of budgeted amounts for all items in the category."""
         return sum(i.budgeted for i in self.items.values())
 
     @property
     def total_actual(self) -> float:
-        """Sum of actual amounts for all items in the category."""
         return sum(i.actual for i in self.items.values())
 
     @property
     def total_variance(self) -> float:
-        """Actual minus budgeted for the whole category."""
         return self.total_actual - self.total_budgeted
 
 
 @dataclass
 class Budget:
-    """A complete annual budget composed of categories.
+    """A year's budget.
 
     Attributes:
-        fiscal_year: Label for the fiscal year (e.g. '2025/2026')
-        categories: Ordered dict of categories keyed by their ``key``
-        rent_amount: Current annual total rent collected from cooperative
-                     units (boligafgift), as a positive number. Used by the
-                     suggestion engine to size a rent increase.
-        mortgage_principal: Annual mortgage principal repayment (afdrag).
-                           Not an operating cost but affects liquidity.
+        fiscal_year: Label, e.g. ``"2025/2026"`` or ``"2025"``.
+        categories: Categories keyed by their key.
+        rent_amount: Annual boligafgift from the andele (positive); used to
+            size a rent increase.
+        mortgage_principal: Annual repayment (afdrag); not an operating
+            cost but reduces liquidity.
         depreciation: Annual depreciation (afskrivninger).
     """
 
@@ -133,132 +96,84 @@ class Budget:
     mortgage_principal: float = 0.0
     depreciation: float = 0.0
 
-    # -- helpers -------------------------------------------------------------
-
     def add_category(self, cat: BudgetCategory) -> None:
-        """Add (or replace) a category, keyed by ``cat.key``."""
+        """Add or replace a category."""
         self.categories[cat.key] = cat
 
-    def find_item(self, item_key: str) -> BudgetLineItem | None:
-        """Find a line item by key across all categories (None if absent)."""
-        for cat in self.categories.values():
-            if item_key in cat.items:
-                return cat.items[item_key]
-        return None
+    def items(self) -> list[BudgetLineItem]:
+        """All lines, category by category."""
+        return [i for c in self.categories.values() for i in c.items.values()]
 
-    # -- aggregates ----------------------------------------------------------
+    def find_item(self, item_key: str) -> BudgetLineItem | None:
+        """The line with ``item_key`` in any category, or ``None``."""
+        return next((c.items[item_key] for c in self.categories.values()
+                     if item_key in c.items), None)
+
+    def _total(self, kind: CategoryType, attr: str) -> float:
+        return sum(getattr(c, attr) for c in self.categories.values()
+                   if c.category_type is kind)
 
     @property
     def total_income_budgeted(self) -> float:
-        """Budgeted income (negative under the accounting sign convention)."""
-        return sum(
-            c.total_budgeted
-            for c in self.categories.values()
-            if c.category_type is CategoryType.INCOME
-        )
+        """Budgeted income (negative)."""
+        return self._total(CategoryType.INCOME, "total_budgeted")
 
     @property
     def total_income_actual(self) -> float:
-        """Actual income (negative under the accounting sign convention)."""
-        return sum(
-            c.total_actual
-            for c in self.categories.values()
-            if c.category_type is CategoryType.INCOME
-        )
+        """Actual income (negative)."""
+        return self._total(CategoryType.INCOME, "total_actual")
 
     @property
     def total_expense_budgeted(self) -> float:
-        """Budgeted expenses (positive)."""
-        return sum(
-            c.total_budgeted
-            for c in self.categories.values()
-            if c.category_type is CategoryType.EXPENSE
-        )
+        return self._total(CategoryType.EXPENSE, "total_budgeted")
 
     @property
     def total_expense_actual(self) -> float:
-        """Actual expenses (positive)."""
-        return sum(
-            c.total_actual
-            for c in self.categories.values()
-            if c.category_type is CategoryType.EXPENSE
-        )
+        return self._total(CategoryType.EXPENSE, "total_actual")
 
     @property
     def operating_result_budgeted(self) -> float:
-        """Budgeted operating result (income - expenses).
-        Positive = surplus.  Income is stored as negative (accounting sign)."""
+        """Income − expenses, budgeted (positive = surplus)."""
         return -(self.total_income_budgeted + self.total_expense_budgeted)
 
     @property
     def operating_result_actual(self) -> float:
-        """Actual operating result (income - expenses). Positive = surplus."""
+        """Income − expenses, actual (positive = surplus)."""
         return -(self.total_income_actual + self.total_expense_actual)
 
     @property
     def liquidity_result_budgeted(self) -> float:
-        """Operating result minus mortgage principal and depreciation."""
-        return (
-            self.operating_result_budgeted
-            - self.mortgage_principal
-            - self.depreciation
-        )
+        """Budgeted operating result − mortgage principal − depreciation."""
+        return self.operating_result_budgeted - self.mortgage_principal - self.depreciation
 
-
-# ---------------------------------------------------------------------------
-# Account mapping — links bookkeeping account numbers to budget lines
-# ---------------------------------------------------------------------------
 
 @dataclass
 class AccountMapping:
-    """Maps bookkeeping account numbers to budget line-item keys.
-
-    The balance sheet exported from an administrator's system contains
-    account numbers (e.g. '13010') and amounts. This mapping tells the
-    tracker which budget line each account number belongs to.
+    """Which budget line each bookkeeping account belongs to.
 
     Attributes:
-        account_to_item: Dict mapping account number (str) → budget item key.
-            Several accounts may map to the same item; their balances are
-            summed.
-        unmapped_category: Key of a budget category that should collect
-            accounts which don't match any mapping.  Each such account is
-            added to that category as its own line item (key
-            ``"account:<number>"``, named after the account description).
-            When None (the default), unmapped accounts are only reported
-            in the return value of ``BudgetTracker.update_actuals``.
+        account_to_item: Account number → budget line key. Several accounts
+            may share a line; their balances are summed.
+        unmapped_category: Key of a category that collects the accounts not
+            in the mapping, each as its own line ``"account:<number>"``.
+            ``None``: unmapped accounts are only reported by
+            :meth:`BudgetTracker.update_actuals`.
     """
 
     account_to_item: dict[str, str] = field(default_factory=dict)
     unmapped_category: str | None = None
 
-    def add(self, account_number: str, item_key: str) -> None:
-        """Map one account number to a budget item key."""
-        self.account_to_item[account_number] = item_key
-
-    def add_many(self, mappings: dict[str, str]) -> None:
-        """Add multiple account → item mappings at once."""
-        self.account_to_item.update(mappings)
-
-    def lookup(self, account_number: str) -> str | None:
-        """Return the budget item key for an account number, or None."""
-        return self.account_to_item.get(account_number)
-
-
-# ---------------------------------------------------------------------------
-# Balance sheet row — one row from the imported CSV / Excel
-# ---------------------------------------------------------------------------
 
 @dataclass
 class BalanceSheetRow:
-    """A single row from a balance / trial-balance export.
+    """A row of a trial-balance export.
 
     Attributes:
-        account_number: The bookkeeping account number (Konto)
-        description: The account description (Tekst)
-        period_movement: Movement in the most recent period
-        ytd_balance: Year-to-date balance (Saldo)
-        annual_budget: The full-year budget from the bookkeeping system
+        account_number: Konto.
+        description: Tekst.
+        period_movement: Movement in the latest period.
+        ytd_balance: Year-to-date balance (saldo).
+        annual_budget: The bookkeeping system's full-year budget.
     """
 
     account_number: str
@@ -269,30 +184,14 @@ class BalanceSheetRow:
 
 
 def parse_danish_number(value: str) -> float:
-    """Parse a Danish-formatted number string to float.
+    """Parse ``'1.234,56'`` to ``1234.56``; blank or unparseable gives 0.0.
 
-    Danish format uses period as thousands separator and comma as decimal:
-        '-20.477,27' → -20477.27
-        '1.573.500,00' → 1573500.00
-        '0,00' → 0.0
-
-    Args:
-        value: A string with Danish number formatting.
-
-    Returns:
-        The parsed float value.  Empty or unparseable strings return 0.0
-        (balance exports often leave cells blank for zero).
+    >>> parse_danish_number("-20.477,27")
+    -20477.27
     """
-    if not value or not value.strip():
-        return 0.0
-    s = value.strip()
-    # Remove thousands separator (period)
-    s = s.replace(".", "")
-    # Replace decimal comma with dot
-    s = s.replace(",", ".")
     try:
-        return float(s)
-    except ValueError:
+        return float(value.strip().replace(".", "").replace(",", "."))
+    except (ValueError, AttributeError):
         return 0.0
 
 
@@ -308,92 +207,65 @@ def load_balance_sheet_csv(
     skip_rows: int = 1,
     encoding: str = "utf-8-sig",
 ) -> list[BalanceSheetRow]:
-    """Load a balance sheet from a CSV file.
+    """Read a trial-balance CSV export.
 
-    The default column indices match a common administrator export format:
-        Col 0: Fin.  (company id)
-        Col 1: Konto (account number)
-        Col 2: Tekst (description)
-        Col 3: D/S   (debit/credit marker)
-        Col 4: Bem.  (remark)
-        Col 5: Bev. per. (period movement)
-        Col 6: Saldo pr. (YTD balance)
-        Col 7: Budget året (annual budget)
-
-    All column indices and the delimiter are configurable so the parser
-    works with different administrator exports.
+    The default columns match a common administrator export:
+    ``Fin.;Konto;Tekst;D/S;Bem.;Bev. per.;Saldo pr.;Budget året``. Every
+    column index, the delimiter and the number of header rows can be set.
 
     Args:
-        source: File path or file-like object.
-        account_col: Column index for account number.
-        description_col: Column index for description.
-        period_col: Column index for period movement.
-        ytd_col: Column index for YTD balance.
-        budget_col: Column index for annual budget.
-        delimiter: CSV delimiter character.
-        skip_rows: Number of header rows to skip.
-        encoding: File encoding (used only when *source* is a path).
+        source: Path or open text file.
+        encoding: Used only when ``source`` is a path.
 
     Returns:
-        A list of BalanceSheetRow objects for rows that have an account
-        number (section headers and subtotals are skipped).
+        The rows with a numeric account number; section headers and
+        subtotals are skipped. Missing amount cells are 0.
     """
-
-    def _parse_rows(reader):
-        rows: list[BalanceSheetRow] = []
-        for _ in range(skip_rows):
-            try:
-                next(reader)
-            except StopIteration:
-                break
-        for raw in reader:
-            if len(raw) <= max(account_col, description_col):
-                continue
-            acct = raw[account_col].strip() if account_col < len(raw) else ""
-            # Skip rows without a numeric account number (headers/subtotals)
-            if not acct or not re.match(r"^\d+$", acct):
-                continue
-            desc = raw[description_col].strip() if description_col < len(raw) else ""
-            period = parse_danish_number(raw[period_col]) if period_col < len(raw) else 0.0
-            ytd = parse_danish_number(raw[ytd_col]) if ytd_col < len(raw) else 0.0
-            budget = parse_danish_number(raw[budget_col]) if budget_col < len(raw) else 0.0
-            rows.append(BalanceSheetRow(
-                account_number=acct,
-                description=desc,
-                period_movement=period,
-                ytd_balance=ytd,
-                annual_budget=budget,
-            ))
-        return rows
-
     if isinstance(source, (str, Path)):
         with open(source, newline="", encoding=encoding) as f:
-            reader = csv.reader(f, delimiter=delimiter)
-            return _parse_rows(reader)
-    else:
-        reader = csv.reader(source, delimiter=delimiter)
-        return _parse_rows(reader)
+            return load_balance_sheet_csv(
+                f, account_col=account_col, description_col=description_col,
+                period_col=period_col, ytd_col=ytd_col, budget_col=budget_col,
+                delimiter=delimiter, skip_rows=skip_rows)
+
+    def cell(raw: list[str], col: int) -> str:
+        return raw[col].strip() if col < len(raw) else ""
+
+    rows = []
+    for raw in list(csv.reader(source, delimiter=delimiter))[skip_rows:]:
+        account = cell(raw, account_col)
+        if account.isascii() and account.isdigit():
+            rows.append(BalanceSheetRow(
+                account, cell(raw, description_col),
+                *(parse_danish_number(cell(raw, c)) for c in (period_col, ytd_col, budget_col)),
+            ))
+    return rows
 
 
-# ---------------------------------------------------------------------------
-# BudgetTracker — the main orchestrator
-# ---------------------------------------------------------------------------
+def extrapolate_annual(ytd: float, months_elapsed: int, total_months: int = 12) -> float:
+    """Scale a year-to-date amount linearly to a full year.
+
+    Returns ``ytd`` unchanged when ``months_elapsed`` is outside
+    ``1..total_months - 1``.
+    """
+    if 0 < months_elapsed < total_months:
+        return ytd * total_months / months_elapsed
+    return ytd
+
 
 @dataclass
 class BudgetTracker:
-    """Tracks a budget against actuals and suggests next year's budget.
+    """Compares a budget with the actuals and suggests next year's budget.
 
-    Workflow:
-        1. Create a Budget with categories and line items.
-        2. Set up an AccountMapping to link account numbers → item keys.
-        3. Call ``update_actuals_from_balance_sheet`` with a CSV/Excel path.
-        4. Inspect variances via the Budget's properties.
-        5. Call ``suggest_next_year_budget`` to get a proposed budget.
+    1. Build a :class:`Budget` and an :class:`AccountMapping`.
+    2. :meth:`update_actuals` (or :meth:`update_actuals_from_file`).
+    3. Read the variances on the budget, or :meth:`variance_report`.
+    4. :meth:`suggest_next_year_budget`.
 
     Attributes:
         budget: The budget being tracked.
-        mapping: The account-to-item mapping.
-        balance_rows: The most recently loaded balance sheet rows.
+        mapping: Account → budget line.
+        balance_rows: The rows last loaded.
     """
 
     budget: Budget
@@ -401,107 +273,42 @@ class BudgetTracker:
     balance_rows: list[BalanceSheetRow] = field(default_factory=list)
 
     def update_actuals(self, rows: list[BalanceSheetRow]) -> dict[str, float]:
-        """Update actual amounts on budget line items from balance rows.
+        """Set every line's ``actual`` from the balance rows.
 
-        All actuals are first reset to zero.  Each row's YTD balance is
-        then added to the budget line item that its account number maps
-        to.  Accounts that appear in multiple rows with the same item key
-        are summed.
-
-        If ``mapping.unmapped_category`` names an existing category, each
-        unmapped account with a non-zero balance is added to it as a line
-        item (see :class:`AccountMapping`).
-
-        Args:
-            rows: Parsed balance sheet rows.
+        Actuals are reset to zero, then each row's YTD balance is added to
+        its mapped line. Unmapped accounts (or accounts mapped to a line
+        the budget does not have) go to ``mapping.unmapped_category`` if
+        set.
 
         Returns:
-            Dict of unmapped account numbers and their YTD balances.
-            This includes accounts mapped to an item key that doesn't
-            exist in the budget.
+            ``{account number: YTD balance}`` of the unmapped accounts
+            (accounts not in the mapping only when non-zero).
         """
         self.balance_rows = rows
-
-        # Reset all actuals to zero first
-        for cat in self.budget.categories.values():
-            for item in cat.items.values():
-                item.actual = 0.0
-
-        catch_all = (
-            self.budget.categories.get(self.mapping.unmapped_category)
-            if self.mapping.unmapped_category is not None
-            else None
-        )
+        for item in self.budget.items():
+            item.actual = 0.0
+        catch_all = self.budget.categories.get(self.mapping.unmapped_category)
 
         unmapped: dict[str, float] = {}
         for row in rows:
-            item_key = self.mapping.lookup(row.account_number)
-            budget_item = (
-                self.budget.find_item(item_key) if item_key is not None else None
-            )
-            if budget_item is not None:
-                budget_item.actual += row.ytd_balance
-                continue
-
-            # Unmapped account (or mapped to a non-existent item)
-            if item_key is None and row.ytd_balance == 0.0:
-                continue
-            unmapped[row.account_number] = (
-                unmapped.get(row.account_number, 0.0) + row.ytd_balance
-            )
-            if catch_all is not None:
-                key = f"account:{row.account_number}"
-                if key not in catch_all.items:
-                    catch_all.add_item(BudgetLineItem(
-                        key=key,
-                        name=row.description or row.account_number,
-                    ))
-                catch_all.items[key].actual += row.ytd_balance
-
+            key = self.mapping.account_to_item.get(row.account_number)
+            item = self.budget.find_item(key) if key is not None else None
+            if item is None:
+                if key is None and row.ytd_balance == 0:
+                    continue
+                unmapped[row.account_number] = unmapped.get(row.account_number, 0.0) + row.ytd_balance
+                if catch_all is None:
+                    continue
+                item = catch_all.items.setdefault(
+                    f"account:{row.account_number}",
+                    BudgetLineItem(f"account:{row.account_number}",
+                                   row.description or row.account_number))
+            item.actual += row.ytd_balance
         return unmapped
 
-    def update_actuals_from_file(
-        self,
-        path: str | Path,
-        **csv_kwargs,
-    ) -> dict[str, float]:
-        """Load a balance-sheet CSV and update actuals in one step.
-
-        Args:
-            path: Path to the CSV file.
-            **csv_kwargs: Forwarded to ``load_balance_sheet_csv``.
-
-        Returns:
-            Dict of unmapped account numbers and their YTD balances.
-        """
-        rows = load_balance_sheet_csv(path, **csv_kwargs)
-        return self.update_actuals(rows)
-
-    # -- Extrapolation -------------------------------------------------------
-
-    @staticmethod
-    def _extrapolate_annual(
-        ytd: float,
-        months_elapsed: int,
-        total_months: int = 12,
-    ) -> float:
-        """Linearly extrapolate a YTD figure to a full year.
-
-        Args:
-            ytd: Year-to-date amount.
-            months_elapsed: How many months of the fiscal year have passed.
-            total_months: Total months in the fiscal year (default 12).
-
-        Returns:
-            Extrapolated annual amount.
-        """
-        if months_elapsed <= 0:
-            return ytd
-        if months_elapsed >= total_months:
-            return ytd
-        return ytd * total_months / months_elapsed
-
-    # -- Next-year budget suggestion -----------------------------------------
+    def update_actuals_from_file(self, path: str | Path, **csv_kwargs) -> dict[str, float]:
+        """:func:`load_balance_sheet_csv` then :meth:`update_actuals`."""
+        return self.update_actuals(load_balance_sheet_csv(path, **csv_kwargs))
 
     def suggest_next_year_budget(
         self,
@@ -516,171 +323,77 @@ class BudgetTracker:
         rent_rounding: int = 1000,
         min_rent_increase_pct: float = 0.005,
     ) -> Budget:
-        """Suggest a budget for the next fiscal year.
+        """A budget for the next fiscal year.
 
-        The suggestion logic:
-          1. For each expense line, take the higher of (a) this year's
-             budget and (b) the extrapolated actual, then apply inflation.
-          2. For income lines, carry forward the current budget.
-          3. Round every line to the nearest ``rounding``.
-          4. If the resulting liquidity result is a deficit, compute the
-             rent increase needed and cap it at ``max_rent_increase_pct``.
-             Increases below ``min_rent_increase_pct`` are not suggested.
-          5. Rent (boligafgift) is never decreased.
+        1. Expense lines: the larger of this year's budget and the actual
+           extrapolated to a full year (blended with ``prior_year_actuals``
+           by ``current_year_weight`` when given), plus inflation.
+        2. Income lines: this year's budget.
+        3. ``overrides`` (line key → amount) replace the suggestion.
+        4. Every line is rounded to ``rounding`` (0 or 1: no rounding).
+        5. If the liquidity result is a deficit, the rent is raised by
+           what covers it, capped at ``max_rent_increase_pct``; increases
+           up to ``min_rent_increase_pct`` are skipped. Rent never falls.
 
-        The suggested rent is returned in ``Budget.rent_amount`` only; the
-        income line items are *not* adjusted, so the returned budget's
-        operating result shows the result before any rent increase.
-
-        When ``prior_year_actuals`` is given (item_key → actual amount),
-        the engine blends the extrapolated current-year actual with the
-        prior-year actual using ``current_year_weight`` (default 60 %
-        current, 40 % prior) for smoother projections.
-
-        Any entry in ``overrides`` replaces the computed suggestion for
-        that item key (it is still rounded).
-
-        Args:
-            months_elapsed: Months elapsed in the current fiscal year
-                            (used to extrapolate YTD to annual).
-            inflation_rate: General inflation adjustment (e.g. 0.02 = 2 %).
-            max_rent_increase_pct: Maximum allowed rent increase as a
-                                   fraction (e.g. 0.05 = 5 %).
-            prior_year_actuals: Optional prior-year actuals for smoothing.
-            overrides: Dict of item_key → forced budgeted amount.
-            current_year_weight: Weight of the current year when blending
-                with ``prior_year_actuals`` (0–1).
-            rounding: Round each suggested line to this multiple (DKK).
-                Use 0 or 1 to disable.
-            rent_rounding: Round the suggested rent to this multiple (DKK).
-            min_rent_increase_pct: Smallest rent increase worth suggesting
-                as a fraction (e.g. 0.005 = 0.5 %).
-
-        Returns:
-            A new Budget object with suggested amounts for next year.
+        The suggested rent is only in ``rent_amount``; income lines are not
+        changed, so the budget's result is before any rent increase.
         """
         overrides = overrides or {}
         prior = prior_year_actuals or {}
-
-        # Determine next fiscal year label
-        next_year = _increment_fiscal_year(self.budget.fiscal_year)
-
-        new_budget = Budget(fiscal_year=next_year)
-        new_budget.mortgage_principal = self.budget.mortgage_principal
-        new_budget.depreciation = self.budget.depreciation
+        new = Budget(_increment_fiscal_year(self.budget.fiscal_year),
+                     rent_amount=self.budget.rent_amount,
+                     mortgage_principal=self.budget.mortgage_principal,
+                     depreciation=self.budget.depreciation)
 
         for cat in self.budget.categories.values():
-            new_cat = BudgetCategory(
-                key=cat.key,
-                name=cat.name,
-                category_type=cat.category_type,
-            )
+            new_cat = BudgetCategory(cat.key, cat.name, cat.category_type)
             for item in cat.items.values():
                 if item.key in overrides:
-                    suggested = overrides[item.key]
+                    amount = overrides[item.key]
                 elif cat.category_type is CategoryType.INCOME:
-                    # Income: carry forward current budget (don't reduce)
-                    suggested = item.budgeted
+                    amount = item.budgeted
                 else:
-                    # Expense: use the higher of budget or extrapolated actual
-                    extrapolated = self._extrapolate_annual(
-                        item.actual, months_elapsed
-                    )
-                    # Blend with prior year if available
+                    actual = extrapolate_annual(item.actual, months_elapsed)
                     if item.key in prior:
-                        blended = (
-                            current_year_weight * extrapolated
-                            + (1 - current_year_weight) * prior[item.key]
-                        )
-                    else:
-                        blended = extrapolated
+                        actual = (current_year_weight * actual
+                                  + (1 - current_year_weight) * prior[item.key])
+                    base = max(abs(item.budgeted), abs(actual))
+                    amount = (-base if item.budgeted < 0 else base) * (1 + inflation_rate)
+                new_cat.add_item(BudgetLineItem(item.key, item.name, _round_to(amount, rounding)))
+            new.add_category(new_cat)
 
-                    # Take the higher of current budget or blended actual
-                    base = max(abs(item.budgeted), abs(blended))
-                    # Preserve the sign of the original budget
-                    if item.budgeted < 0:
-                        suggested = -base
-                    else:
-                        suggested = base
-
-                    # Apply inflation
-                    suggested *= 1 + inflation_rate
-
-                # Round for cleaner budget numbers
-                suggested = _round_to(suggested, rounding)
-
-                new_cat.add_item(BudgetLineItem(
-                    key=item.key,
-                    name=item.name,
-                    budgeted=suggested,
-                ))
-            new_budget.add_category(new_cat)
-
-        # --- Rent adjustment suggestion ---
-        new_budget.rent_amount = self.budget.rent_amount
-        deficit = -new_budget.liquidity_result_budgeted
-
-        if deficit > 0 and new_budget.rent_amount > 0:
-            increase_needed = deficit / new_budget.rent_amount
-            capped_increase = min(increase_needed, max_rent_increase_pct)
-            if capped_increase > min_rent_increase_pct:
-                new_budget.rent_amount *= 1 + capped_increase
-                new_budget.rent_amount = _round_to(
-                    new_budget.rent_amount, rent_rounding
-                )
-
-        return new_budget
-
-    # -- Variance report -----------------------------------------------------
+        deficit = -new.liquidity_result_budgeted
+        if deficit > 0 and new.rent_amount > 0:
+            increase = min(deficit / new.rent_amount, max_rent_increase_pct)
+            if increase > min_rent_increase_pct:
+                new.rent_amount = _round_to(new.rent_amount * (1 + increase), rent_rounding)
+        return new
 
     def variance_report(self) -> list[dict]:
-        """Generate a list of variance records for all budget items.
+        """One record per line: ``category``, ``item``, ``key``, ``budgeted``,
+        ``actual``, ``variance`` and ``utilisation_pct``. Pass it to
+        ``pandas.DataFrame`` for a table."""
+        return [
+            {"category": cat.name, "item": item.name, "key": item.key,
+             "budgeted": item.budgeted, "actual": item.actual, "variance": item.variance,
+             "utilisation_pct": (None if item.utilisation is None
+                                 else round(item.utilisation * 100, 1))}
+            for cat in self.budget.categories.values() for item in cat.items.values()
+        ]
 
-        Returns:
-            List of dicts with keys: category, item, key, budgeted,
-            actual, variance, utilisation_pct.  Pass the result to
-            ``pandas.DataFrame`` for a tabular view.
-        """
-        rows = []
-        for cat in self.budget.categories.values():
-            for item in cat.items.values():
-                util = item.utilisation
-                rows.append({
-                    "category": cat.name,
-                    "item": item.name,
-                    "key": item.key,
-                    "budgeted": item.budgeted,
-                    "actual": item.actual,
-                    "variance": item.variance,
-                    "utilisation_pct": round(util * 100, 1) if util is not None else None,
-                })
-        return rows
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _round_to(value: float, nearest: int) -> float:
-    """Round *value* to the nearest multiple of *nearest*."""
-    if nearest <= 0:
-        return value
-    return round(value / nearest) * nearest
+    """Round to the nearest multiple of ``nearest`` (no rounding if <= 0)."""
+    return round(value / nearest) * nearest if nearest > 0 else value
 
 
 def _increment_fiscal_year(label: str) -> str:
-    """Increment a fiscal-year label like '2025/2026' → '2026/2027'.
+    """``'2025/2026'`` → ``'2026/2027'``, ``'2025'`` → ``'2026'``.
 
-    Also handles single-year labels like '2025' → '2026'.
+    Raises:
+        ValueError: For any other label.
     """
-    parts = label.split("/")
-    if len(parts) == 2:
-        try:
-            a, b = int(parts[0]), int(parts[1])
-            return f"{a + 1}/{b + 1}"
-        except ValueError:
-            pass
     try:
-        return str(int(label) + 1)
+        return "/".join(str(int(part) + 1) for part in label.split("/"))
     except ValueError:
-        return label + "+1"
+        raise ValueError(f"Cannot derive the next fiscal year from {label!r}.") from None

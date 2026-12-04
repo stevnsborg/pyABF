@@ -6,7 +6,7 @@ oa.document_access_log with the caller's pseudonymous id.
 
 import hashlib
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -389,7 +389,7 @@ def erase_subject_documents(party_id: uuid.UUID, actor: Actor = Depends(get_acto
         raise HTTPException(403, "Only the administrator handles erasure requests")
     if db.get(m.Party, party_id) is None:
         raise HTTPException(404, "Party not found")
-    today, now = date.today(), datetime.now(timezone.utc)
+    today, now = date.today(), datetime.now(UTC)
     result: dict[str, list] = {"deleted": [], "restricted_until_retention": [], "needs_board_decision": []}
     docs = db.scalars(select(m.Document).where(m.Document.party_id == party_id,
                                                m.Document.status != "deleted")).all()

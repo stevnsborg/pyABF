@@ -82,7 +82,7 @@ def test_vat_defaults(client, seed):
         "issue_date": "2026-02-01", "amount_excl_vat": "1000.10",
         "lines": [{"account_id": acc["2110"]["id"], "amount_excl_vat": "500.05"},
                   {"account_id": acc["2110"]["id"], "amount_excl_vat": "500.05"}]}), 201)
-    assert [l["vat_amount"] for l in inv["lines"]] == ["125.01", "125.01"]
+    assert [line["vat_amount"] for line in inv["lines"]] == ["125.01", "125.01"]
     assert inv["vat_amount"] == "250.02" and inv["amount_total"] == "1250.12"
     status = ok(client.get(f"/reports/open-invoices?association_id={a['id']}"))
     assert status[0]["lines_balance"] is True
@@ -161,7 +161,7 @@ def test_sale_moves_ownership_without_personal_data(client, seed):
     assert done["status"] == "completed" and done["area_m2_at_sale"] == "85.00"
 
     history = ok(client.get(f"/units/{unit['id']}/owners?current_only=false"))
-    assert [(h["party_id"], h["valid_to"]) for h in history][0] == (seller["id"], "2026-05-01")
+    assert (history[0]["party_id"], history[0]["valid_to"]) == (seller["id"], "2026-05-01")
     current = ok(client.get(f"/units/{unit['id']}/owners"))
     assert {c["party_id"] for c in current} == {buyer1["id"], buyer2["id"]}
 

@@ -1,6 +1,7 @@
 """Tests for pyabf.tax module."""
 
 import pytest
+
 from pyabf.tax import compute_property_tax
 
 # first = 200_000 × 1.028 = 205_600; target = 20M × 0.026 × 0.8 = 416_000;

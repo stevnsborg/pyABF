@@ -1,14 +1,15 @@
 """Tests for pyabf.ois (offline, using a fake OIS client)."""
 
 import pytest
+
 from pyabf import (
-    HousingCooperative,
-    CooperativeUnit,
     CommercialUnit,
+    CooperativeUnit,
+    HousingCooperative,
     OISClient,
     OISError,
-    fetch_units,
     fetch_floors,
+    fetch_units,
 )
 
 
@@ -136,7 +137,9 @@ class TestOISClient:
         assert len(calls) == 1
 
     def test_retries_on_rate_limit(self, monkeypatch):
-        import io, urllib.error, urllib.request
+        import io
+        import urllib.error
+        import urllib.request
         responses = [
             urllib.error.HTTPError("u", 429, "rate limited", {}, None),
             io.BytesIO(b'{"enhed": []}'),

@@ -1,6 +1,7 @@
 """Tests for pyabf.loan module."""
 
 import pytest
+
 from pyabf.loan import Loan
 
 

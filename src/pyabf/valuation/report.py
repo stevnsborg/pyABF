@@ -1,228 +1,127 @@
-"""
-report.py — Human-readable report generation for the DCF valuation.
-
-Produces a structured text report that mirrors the presentation
-format of a professional valuarvurdering.
-
-Contains:
-    ValuationReport  — Generates formatted text reports from a ValuationResult
-"""
+"""A plain-text valuation report laid out like a valuarvurdering."""
 
 from __future__ import annotations
-
-from textwrap import dedent
 
 import pandas as pd
 
 from .assumptions import ValuationAssumptions
-from .dcf_model import DCFModel, ValuationResult
+from .dcf_model import ValuationResult
 from .sensitivity import SensitivityGrid, run_sensitivity
+
+RULE = "─" * 63
+REPORT_COLUMNS = [
+    "Base residential rent", "Modernized residential rent", "Commercial rent",
+    "Total rental income", "Operating expenses", "Modernization cost",
+    "Net operating income",
+]
+
+
+def _section(title: str, *lines: str) -> str:
+    return "\n".join([title, RULE, "", *lines, ""])
 
 
 class ValuationReport:
-    """Generate human-readable reports from a DCF valuation.
+    """Text report of a valuation: result, inputs, NPV breakdown, cash flow, sensitivity.
 
-    Combines the valuation result, assumptions summary, cash-flow
-    projection table, and sensitivity analysis into a single
-    formatted report.
+    Example::
 
-    Example:
-        >>> from pyabf.valuation import DCFModel, ValuationReport
-        >>> model = DCFModel(assumptions)  # a populated ValuationAssumptions
-        >>> result = model.compute()
-        >>> report = ValuationReport(result, model.assumptions)
-        >>> print(report.to_text())
+        result = DCFModel(assumptions).compute()
+        print(ValuationReport(result, assumptions).to_text())
 
     Attributes:
-        result: The computed valuation result.
-        assumptions: The assumptions used for the valuation.
-        sensitivity: Optional pre-computed sensitivity grid.
+        result: The valuation.
+        assumptions: Its inputs.
+        sensitivity: A sensitivity grid; computed by :meth:`to_text` if missing.
     """
 
-    def __init__(
-        self,
-        result: ValuationResult,
-        assumptions: ValuationAssumptions,
-        sensitivity: SensitivityGrid | None = None,
-    ) -> None:
+    def __init__(self, result: ValuationResult, assumptions: ValuationAssumptions,
+                 sensitivity: SensitivityGrid | None = None) -> None:
         self.result = result
         self.assumptions = assumptions
         self.sensitivity = sensitivity
 
-    # ------------------------------------------------------------------
-    # Section builders
-    # ------------------------------------------------------------------
+    def _header(self) -> str:
+        r = self.result
+        return "\n".join([
+            "═" * 64, " DCF PROPERTY VALUATION (Valuarvurdering)", "═" * 64, "",
+            f" Estimated market value:   {r.total_value_rounded:>15,.0f} DKK",
+            f" Per m² building area:     {r.total_value_per_sqm:>15,.0f} DKK/m²",
+            "─" * 64, "",
+        ])
 
-    def _section_header(self) -> str:
-        """Valuation header and key result."""
-        val = self.result.total_value_rounded
-        per_sqm = self.result.total_value_per_sqm
-        return dedent(f"""\
-            ════════════════════════════════════════════════════════════════
-             DCF PROPERTY VALUATION (Valuarvurdering)
-            ════════════════════════════════════════════════════════════════
-
-             Estimated market value:   {val:>15,.0f} DKK
-             Per m² building area:     {per_sqm:>15,.0f} DKK/m²
-            ────────────────────────────────────────────────────────────────
-        """)
-
-    def _section_assumptions(self) -> str:
-        """Formatted assumptions summary."""
+    def _assumptions(self) -> str:
         a = self.assumptions
-        lines = [
-            "ASSUMPTIONS",
-            "───────────────────────────────────────────────────────────────",
-            "",
-            "Property",
-            f"  Total building area:       {a.property_desc.total_building_area:>10,.0f} m²",
-            f"  Residential area:          {a.property_desc.residential_area:>10,.0f} m²",
-            f"  Commercial area:           {a.property_desc.commercial_area:>10,.0f} m²",
-            f"  Land area:                 {a.property_desc.land_area:>10,.0f} m²",
-            "",
-            "Rent levels",
-            f"  Base residential rent:     {a.rent.base_rent_per_sqm:>10,.0f} DKK/m²/yr",
-            f"  Modernized rent:           {a.rent.modernized_rent_per_sqm:>10,.0f} DKK/m²/yr",
-            f"  Commercial rent:           {a.rent.commercial_rent_per_sqm:>10,.0f} DKK/m²/yr",
-            f"  Total base residential:    {a.rent.total_base_residential_rent:>10,.0f} DKK/yr",
-            f"  Total commercial:          {a.rent.total_commercial_rent:>10,.0f} DKK/yr",
-            "",
-            "Modernization",
-            f"  Area to modernize:         {a.modernization.total_area_sqm:>10,.0f} m²",
-            f"  Cost per m²:               {a.modernization.cost_per_sqm:>10,.0f} DKK/m²",
-            f"  Duration:                  {a.modernization.duration_years:>10d} years",
-            f"  Area per year:             {a.modernization.area_per_year:>10,.1f} m²/yr",
-            f"  Annual cost (base year):   {a.modernization.annual_cost_base:>10,.0f} DKK/yr",
-            "",
-            "Operating costs (base year)",
-            f"  Total:                     {a.total_operating_cost:>10,.0f} DKK/yr",
-            "",
-            "Improvement allowances (informational, included in base rent)",
-        ]
+        p, rent, mod, e = a.property_desc, a.rent, a.modernization, a.economic
 
-        for imp in a.improvements:
-            lines.append(
-                f"  {imp.name:<40s} {imp.annual_allowance:>10,.0f} DKK/yr"
-            )
-        lines.append(
-            f"  {'TOTAL':<40s} {a.total_improvement_allowance:>10,.0f} DKK/yr"
+        def row(label: str, value: float, unit: str, fmt: str = ",.0f") -> str:
+            return f"  {label + ':':<26} {value:>10{fmt}} {unit}"
+
+        improvements = [f"  {imp.name:<40s} {imp.annual_allowance:>10,.0f} DKK/yr"
+                        for imp in a.improvements]
+        return _section(
+            "ASSUMPTIONS",
+            "Property",
+            row("Total building area", p.total_building_area, "m²"),
+            row("Residential area", p.residential_area, "m²"),
+            row("Commercial area", p.commercial_area, "m²"),
+            row("Land area", p.land_area, "m²"),
+            "", "Rent levels",
+            row("Base residential rent", rent.base_rent_per_sqm, "DKK/m²/yr"),
+            row("Modernized rent", rent.modernized_rent_per_sqm, "DKK/m²/yr"),
+            row("Commercial rent", rent.commercial_rent_per_sqm, "DKK/m²/yr"),
+            row("Total base residential", rent.total_base_residential_rent, "DKK/yr"),
+            row("Total commercial", rent.total_commercial_rent, "DKK/yr"),
+            "", "Modernization",
+            row("Area to modernize", mod.total_area_sqm, "m²"),
+            row("Cost per m²", mod.cost_per_sqm, "DKK/m²"),
+            row("Duration", mod.duration_years, "years", "d"),
+            row("Area per year", mod.area_per_year, "m²/yr", ",.1f"),
+            row("Annual cost (base year)", mod.annual_cost_base, "DKK/yr"),
+            "", "Operating costs (base year)",
+            row("Total", a.total_operating_cost, "DKK/yr"),
+            "", "Improvement allowances (informational, included in base rent)",
+            *improvements,
+            f"  {'TOTAL':<40s} {a.total_improvement_allowance:>10,.0f} DKK/yr",
+            "", "Economic parameters",
+            row("Inflation rate", e.inflation_rate * 100, "%", ".2f"),
+            row("Required real return", e.required_real_return * 100, "%", ".2f"),
+            row("Discount rate (nominal)", e.discount_rate * 100, "%", ".2f"),
+            row("Evaluation period", e.evaluation_period, "years", "d"),
         )
 
-        lines += [
-            "",
-            "Economic parameters",
-            f"  Inflation rate:            {a.economic.inflation_rate * 100:>10.2f}%",
-            f"  Required real return:      {a.economic.required_real_return * 100:>10.2f}%",
-            f"  Discount rate (nominal):   {a.economic.discount_rate * 100:>10.2f}%",
-            f"  Evaluation period:         {a.economic.evaluation_period:>10d} years",
-            "",
-        ]
-        return "\n".join(lines)
-
-    def _section_valuation(self) -> str:
-        """NPV decomposition."""
+    def _valuation(self) -> str:
         r = self.result
-        lines = [
+        return _section(
             "VALUATION BREAKDOWN",
-            "───────────────────────────────────────────────────────────────",
-            "",
             f"  PV of budget-period cash flows:  {r.pv_budget_period:>15,.0f} DKK",
             f"  Stabilised NOI (year {len(r.pv_cash_flows)} prices):  {r.terminal_noi:>15,.0f} DKK",
             f"  Terminal value (undiscounted):    {r.terminal_value:>15,.0f} DKK",
             f"  PV of terminal value:            {r.pv_terminal_value:>15,.0f} DKK",
-            "",
-            f"  ─────────────────────────────────────────────────",
+            "", "  " + "─" * 49,
             f"  TOTAL PROPERTY VALUE:            {r.total_value:>15,.0f} DKK",
             f"  Rounded:                         {r.total_value_rounded:>15,.0f} DKK",
-            "",
-        ]
-        return "\n".join(lines)
+        )
 
-    def _section_cash_flow_table(self) -> str:
-        """Formatted cash-flow projection table."""
-        df = self.result.projection.to_dataframe()
+    def _cash_flow(self) -> str:
+        table = self.to_dataframe()[REPORT_COLUMNS].map(lambda x: f"{x:,.0f}")
+        return _section("CASH FLOW PROJECTION", table.to_string())
 
-        # Select key columns for the report
-        cols = [
-            "Base residential rent",
-            "Modernized residential rent",
-            "Commercial rent",
-            "Improvement allowances",
-            "Capital return",
-            "Total rental income",
-            "Operating expenses",
-            "Modernization cost",
-            "Net operating income",
-        ]
-        df_display = df[cols].copy()
-
-        # Format numbers
-        for col in df_display.columns:
-            df_display[col] = df_display[col].apply(lambda x: f"{x:,.0f}")
-
-        lines = [
-            "CASH FLOW PROJECTION",
-            "───────────────────────────────────────────────────────────────",
-            "",
-            df_display.to_string(),
-            "",
-        ]
-        return "\n".join(lines)
-
-    def _section_sensitivity(self) -> str:
-        """Formatted sensitivity analysis table."""
-        if self.sensitivity is None:
-            return ""
-
-        df = self.sensitivity.to_dataframe()
-
-        # Format values as thousands
-        df_formatted = df.map(lambda x: f"{x:,.0f}")
-
-        lines = [
-            "SENSITIVITY ANALYSIS",
-            "───────────────────────────────────────────────────────────────",
-            "  Rows: Required real return (afkastkrav)",
-            "  Cols: Modernized rent level (boliglejeniveau)",
-            "",
-            df_formatted.to_string(),
-            "",
-        ]
-        return "\n".join(lines)
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+    def _sensitivity(self) -> str:
+        table = self.sensitivity.to_dataframe().map(lambda x: f"{x:,.0f}")
+        return "\n".join(["SENSITIVITY ANALYSIS", RULE,
+                          "  Rows: Required real return (afkastkrav)",
+                          "  Cols: Modernized rent level (boliglejeniveau)", "",
+                          table.to_string(), ""])
 
     def to_text(self, include_sensitivity: bool = True) -> str:
-        """Generate the full text report.
-
-        Args:
-            include_sensitivity: If True and no sensitivity grid was
-                provided at init, compute one with default parameters.
-
-        Returns:
-            Multi-line string with the formatted report.
-        """
+        """The whole report. With ``include_sensitivity`` a missing grid is computed."""
         if include_sensitivity and self.sensitivity is None:
             self.sensitivity = run_sensitivity(self.assumptions)
-
-        sections = [
-            self._section_header(),
-            self._section_assumptions(),
-            self._section_valuation(),
-            self._section_cash_flow_table(),
-        ]
-
+        sections = [self._header(), self._assumptions(), self._valuation(), self._cash_flow()]
         if self.sensitivity is not None:
-            sections.append(self._section_sensitivity())
-
+            sections.append(self._sensitivity())
         return "\n".join(sections)
 
     def to_dataframe(self) -> pd.DataFrame:
-        """Return the cash-flow projection as a DataFrame.
-
-        This is a convenience pass-through to the projection's
-        ``to_dataframe()`` method.
-        """
+        """The cash-flow projection as a DataFrame."""
         return self.result.projection.to_dataframe()

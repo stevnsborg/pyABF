@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from .. import models as m
 from .. import schemas as s
-from ..crud import _get_or_404, crud_router
+from ..crud import crud_router, get_or_404
 from ..db import get_db
 from ..documents import builders as b
 
@@ -29,7 +29,7 @@ def suggest_items(meeting_id: int, db: Session = Depends(get_db)):
     """Store suggested agenda items for a meeting that has none yet: for a board meeting from
     pending work orders, serious defects, agreed sales, arrears and the budget; for a general
     meeting the usual mandatory items. Items keep links to the work orders, defects and sales."""
-    meeting: m.Meeting = _get_or_404(db, m.Meeting, meeting_id)
+    meeting: m.Meeting = get_or_404(db, m.Meeting, meeting_id)
     if db.scalar(select(func.count()).where(m.MeetingItem.meeting_id == meeting.id)):
         raise HTTPException(409, "The meeting already has items")
     lang = b.house_style(db, meeting.association_id).get("language", "da")
