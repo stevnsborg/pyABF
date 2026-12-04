@@ -359,10 +359,10 @@ look alike.
 
 | Type | Contents |
 | --- | --- |
-| `Invoice` | recipient, line items (quantity × unit price), VAT per line or per invoice, due date, bank details, payment reference |
+| `Invoice` | recipient, line items (quantity × unit price), VAT per line or per invoice (25 % by default; `vat_rate=0` for exempt supplies), due date, bank details, payment reference |
 | `Agenda` | board / general / extraordinary meeting, numbered items with sub-items (5.1, 5.2), kind, presenter, minutes per item (start times are computed), attachments |
 | `Minutes` | attendance, chair and minute-taker, quorum, notes and exact decisions per item, votes and majority, action items, next meeting, signature lines; `Minutes.from_agenda(agenda)` starts from the agenda |
-| `SalesNotice` | an andel for sale: unit number, area, rooms, share value + improvements + chattels = price, monthly charge, viewings, deadline; `SalesNotice.from_unit(unit, ...)` takes them from a `CooperativeUnit` |
+| `SalesNotice` | an andel for sale: unit number, area, rooms, share value + improvements + chattels - deductions (fradrag, e.g. from the valuation report) = price, monthly charge, viewings, deadline; `SalesNotice.from_unit(unit, ...)` takes them from a `CooperativeUnit` |
 | `Notice` | a letter or stairwell notice: title, key facts (what / when / where), Markdown body |
 
 ```python
@@ -373,8 +373,10 @@ look alike.
 ...                   [LineItem("Extra key", 2, 150, "stk."),
 ...                    LineItem("Hall rental", 1, 500)],
 ...                   issue_date="2026-12-04", payment_days=14)
->>> invoice.total, str(invoice.due)
-(800.0, '2026-12-18')
+>>> invoice.subtotal, invoice.vat_total, invoice.total     # 25 % VAT unless vat_rate is set
+(800.0, 200.0, 1000.0)
+>>> str(invoice.due)
+'2026-12-18'
 >>> md = invoice.to_markdown(style)       # Danish by default; language="en" for English
 >>> print(md[md.index("| Beskrivelse"):md.index("<div class=\"totals\"")].strip())
 | Beskrivelse | Antal | Enhed | Stk.-pris | Beløb |
@@ -451,6 +453,8 @@ not depend on the `pyabf` package and is not installed with it. See
 [database/README.md](database/README.md) and the diagram in `database/docs/data-model.html`.
 Its `/generate` endpoints fill invoices, payment reminders, sales notices, agendas, minutes and letters
 from the database and render them with `pyabf.documents` (see [Documents](database/README.md#documents)).
+Charges and invoices carry 25 % VAT by default, and valuation reports store the deductions (fradrag)
+registered on each unit, which flow into sales.
 
 ## License
 

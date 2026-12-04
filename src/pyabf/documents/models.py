@@ -23,6 +23,7 @@ import datetime as dt
 import types
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, ClassVar, Union, get_args, get_origin, get_type_hints
 
 from .formatting import to_date, to_time
@@ -160,8 +161,9 @@ class Invoice(Document):
         issue_date: Invoice date; defaults to today.
         due_date: Due date; defaults to ``issue_date + payment_days``.
         payment_days: Payment terms in days.
-        vat_rate: Default VAT rate for the lines (``0`` for an association
-            that is not VAT-registered, ``0.25`` for 25 % moms).
+        vat_rate: Default VAT rate for the lines: 25 % moms (``0.25``)
+            unless set. Use ``0`` for supplies that are exempt or an
+            association that is not VAT-registered.
         reference: Payment reference; defaults to the invoice number.
         title: Heading; defaults to "Faktura <number>".
         notes: Free text (Markdown) shown under the totals.
@@ -170,7 +172,7 @@ class Invoice(Document):
     ...               [LineItem("Nøgle", 2, 150), LineItem("Leje af festlokale", 1, 500)],
     ...               issue_date="2026-12-04")
     >>> inv.subtotal, inv.vat_total, inv.total, str(inv.due)
-    (800.0, 0.0, 800.0, '2026-12-18')
+    (800.0, 200.0, 1000.0, '2026-12-18')
     """
 
     kind: ClassVar[str] = "invoice"
@@ -181,7 +183,7 @@ class Invoice(Document):
     issue_date: DateLike = None
     due_date: DateLike = None
     payment_days: int = 14
-    vat_rate: float = 0.0
+    vat_rate: float = 0.25
     reference: str | None = None
     title: str | None = None
     notes: str | None = None
@@ -204,12 +206,15 @@ class Invoice(Document):
 
     @property
     def vat_by_rate(self) -> dict[float, float]:
-        """VAT amount per rate (only rates above zero)."""
+        """VAT amount per rate (only rates above zero). Each line's VAT is
+        rounded to øre, half away from zero."""
         out: dict[float, float] = {}
         for item in self.items:
             rate = self._rate(item)
             if rate:
-                out[rate] = out.get(rate, 0.0) + item.amount * rate
+                vat = (Decimal(str(item.amount)) * Decimal(str(rate))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP)
+                out[rate] = round(out.get(rate, 0.0) + float(vat), 2)
         return out
 
     @property
@@ -431,6 +436,22 @@ class Minutes(_Meeting, Document):
 # ----------------------------------------------------------------------
 
 @dataclass
+class Deduction:
+    """A deduction (fradrag) in the price of an andel, e.g. for a defect or
+    poor maintenance found by the valuer.
+
+    Attributes:
+        description: What the deduction is for.
+        amount: Amount deducted (DKK, positive).
+        reference: Where it comes from ("Vurderingsrapport pkt. 4.2").
+    """
+
+    description: str
+    amount: float = 0.0
+    reference: str | None = None
+
+
+@dataclass
 class SalesNotice(Document):
     """A sales notice for an andel (salgsopslag).
 
@@ -443,6 +464,11 @@ class SalesNotice(Document):
         share_value: Andelsværdi (DKK).
         improvements: Value of improvements (DKK).
         chattels: Price of chattels / løsøre (DKK).
+        deductions: Deductions (fradrag) in the price, e.g. from the
+            valuation report; subtracted from the total.
+        valuation: The valuation the improvements and deductions come from
+            ("vurderingsrapport af 12. marts 2026 ved Vurdering ApS"),
+            shown under the price.
         monthly_charge: Boligafgift per month (DKK).
         available_from: Takeover date (overtagelse).
         viewings: Viewing times (free text, one per item).
@@ -464,6 +490,9 @@ class SalesNotice(Document):
     ...                 share_value=450_000, improvements=35_000, chattels=5_000)
     >>> n.total_price
     490000.0
+    >>> n.deductions = [Deduction("Utæt bruseniche", 12_000)]
+    >>> n.total_price
+    478000.0
     """
 
     kind: ClassVar[str] = "sales_notice"
@@ -476,6 +505,8 @@ class SalesNotice(Document):
     share_value: float | None = None
     improvements: float = 0.0
     chattels: float = 0.0
+    deductions: list[Deduction] = field(default_factory=list)
+    valuation: str | None = None
     monthly_charge: float | None = None
     available_from: DateLike = None
     viewings: list[str] = field(default_factory=list)
@@ -492,8 +523,13 @@ class SalesNotice(Document):
 
     @property
     def total_price(self) -> float:
-        """Share value + improvements + chattels."""
-        return float((self.share_value or 0) + self.improvements + self.chattels)
+        """Share value + improvements + chattels - deductions."""
+        return float((self.share_value or 0) + self.improvements + self.chattels
+                     - self.deduction_total)
+
+    @property
+    def deduction_total(self) -> float:
+        return float(sum(d.amount for d in self.deductions))
 
     @classmethod
     def from_unit(cls, unit: Any, unit_number: str, current_year: int,

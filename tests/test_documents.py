@@ -11,7 +11,7 @@ pytest.importorskip("markdown")
 
 from pyabf import CooperativeUnit, HousingCooperative, Improvement  # noqa: E402
 from pyabf.documents import (  # noqa: E402
-    DOCUMENT_TYPES, ActionItem, Agenda, AgendaItem, HouseStyle, Invoice,
+    DOCUMENT_TYPES, ActionItem, Agenda, AgendaItem, Deduction, HouseStyle, Invoice,
     LineItem, Minutes, MinutesItem, Notice, Party, SalesNotice,
     document_from_dict, load_document, markdown_to_html, render_template,
 )
@@ -41,7 +41,7 @@ def test_package_doctest():
 class TestInvoice:
     def _invoice(self, **kw):
         args = dict(number="2026-1", recipient=Party("Jens", unit="12"),
-                    items=[LineItem("Nøgle", 2, 150, "stk."),
+                    items=[LineItem("Nøgle", 2, 150, "stk.", vat_rate=0),
                            LineItem("Lokale", 1, 500, vat_rate=0.25)],
                     issue_date="2026-12-04")
         args.update(kw)
@@ -53,9 +53,11 @@ class TestInvoice:
         assert inv.vat_by_rate == {0.25: 125}
         assert inv.total == 925
 
-    def test_default_vat_rate_applies_to_lines_without_rate(self):
-        inv = self._invoice(vat_rate=0.25)
+    def test_default_vat_rate_is_25_percent(self):
+        inv = self._invoice(items=[LineItem("Nøgle", 2, 150), LineItem("Lokale", 1, 500)])
+        assert inv.vat_rate == 0.25
         assert inv.vat_total == pytest.approx(200)
+        assert inv.total == pytest.approx(1000)
 
     def test_due_date(self):
         assert str(self._invoice(payment_days=8).due) == "2026-12-12"
@@ -71,7 +73,7 @@ class TestInvoice:
         assert "ikke momsregistreret" not in md
 
     def test_no_vat_note_and_missing_bank_placeholder(self):
-        md = self._invoice(items=[LineItem("Nøgle", 1, 100)]).to_markdown(
+        md = self._invoice(items=[LineItem("Nøgle", 1, 100)], vat_rate=0).to_markdown(
             HouseStyle(name="X"))
         assert "ikke momsregistreret" in md
         assert "[[bank details]]" in md
@@ -152,6 +154,22 @@ class TestSalesNotice:
     def test_from_unit_requires_share_value(self):
         with pytest.raises(ValueError):
             SalesNotice.from_unit(CooperativeUnit("Vej", 50, 2), "1", 2026)
+
+    def test_deductions(self):
+        n = document_from_dict({
+            "kind": "sales_notice", "unit_number": "4", "address": "Vej 4",
+            "share_value": 400_000, "improvements": 20_000,
+            "valuation": "vurderingsrapport af 1. marts 2027",
+            "deductions": [{"description": "Utæt bruseniche", "amount": 12_000,
+                            "reference": "pkt. 3.1"},
+                           {"description": "Revnet vask", "amount": 1_500}]})
+        assert isinstance(n.deductions[0], Deduction)
+        assert n.deduction_total == 13_500
+        assert n.total_price == 406_500
+        md = n.to_markdown()
+        assert "| Fradrag: Utæt bruseniche (pkt. 3.1) | -12.000 kr. |" in md
+        assert "**Samlet pris 406.500 kr.**" in md
+        assert "Forbedringer, løsøre og fradrag ifølge vurderingsrapport af 1. marts 2027." in md
 
     def test_missing_price_placeholder_and_hidden_note(self):
         md = SalesNotice("3", "Vej 3", price_note="").to_markdown()

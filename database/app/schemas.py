@@ -11,6 +11,14 @@ Money = Annotated[Decimal, Field(max_digits=14, decimal_places=2)]
 PositiveMoney = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
 Share = Annotated[Decimal, Field(gt=0, le=1, max_digits=5, decimal_places=4)]
 Payer = Literal["owner", "association", "insurance", "shared"]
+VatRate = Annotated[Decimal, Field(ge=0, lt=1, max_digits=5, decimal_places=4)]
+VAT_CENT = Decimal("0.01")
+
+
+def vat_of(amount: Decimal, rate: Decimal) -> Decimal:
+    """VAT on an amount, rounded to øre half away from zero (as round() in PostgreSQL)."""
+    from decimal import ROUND_HALF_UP
+    return (amount * rate).quantize(VAT_CENT, rounding=ROUND_HALF_UP)
 
 
 class _Base(BaseModel):
@@ -42,6 +50,8 @@ class AssociationIn(_Base):
     payment_days: int = Field(14, ge=0, le=90)
     document_style: dict[str, Any] = Field(default_factory=dict,
                                            description="pyabf.documents.HouseStyle overrides")
+    # 0003: VAT rate for new charges and invoices that don't give one
+    default_vat_rate: VatRate = Decimal("0.25")
 
 
 class AssociationOut(AssociationIn):
@@ -133,7 +143,7 @@ class OwnershipOut(OwnershipIn):
 
 # --- Sales --------------------------------------------------------------------------------
 
-SaleAmountKind = Literal["purchase_price", "chattels", "improvements", "arrears_settled",
+SaleAmountKind = Literal["purchase_price", "chattels", "improvements", "deduction", "arrears_settled",
                          "owner_change_fee", "reserve_fund_share", "other"]
 
 
@@ -151,6 +161,7 @@ class SaleAmountIn(_Base):
 
 class SaleAmountOut(SaleAmountIn):
     id: int
+    valuation_item_id: int | None = None
 
 
 class SaleIn(_Base):
@@ -186,6 +197,9 @@ class SaleSummary(_Base):
     chattels: Decimal
     arrears_settled: Decimal
     price_per_m2: Decimal
+    improvements: Decimal
+    deductions: Decimal
+    total_price: Decimal = Field(description="purchase price + chattels + improvements - deductions")
 
 
 # --- Finance --------------------------------------------------------------------------------
@@ -289,11 +303,12 @@ class InvoiceLineIn(_Base):
     unit_id: int | None = None
     description: str | None = None
     amount_excl_vat: Money
-    vat_amount: Money = Decimal(0)
+    vat_amount: Money | None = Field(None, description="Default: the association's VAT rate (25 %)")
 
 
 class InvoiceLineOut(InvoiceLineIn):
     id: int
+    vat_amount: Decimal
 
 
 class InvoiceIn(_Base):
@@ -303,7 +318,8 @@ class InvoiceIn(_Base):
     issue_date: date
     due_date: date | None = None
     amount_excl_vat: Money
-    vat_amount: Money = Decimal(0)
+    vat_amount: Money | None = Field(None, description="Default: the sum of the lines' VAT, "
+                                     "or the association's VAT rate (25 %) of amount_excl_vat")
     status: Literal["received", "approved", "paid", "disputed", "cancelled"] = "received"
     document_id: int | None = None
     work_order_id: int | None = None
@@ -312,16 +328,32 @@ class InvoiceIn(_Base):
 
     @model_validator(mode="after")
     def _lines_balance(self):
+        """Checked here when every VAT amount is given, else after the defaults are filled in."""
+        if self.lines and self.vat_amount is not None and all(l.vat_amount is not None for l in self.lines):
+            self.check_balance()
+        return self
+
+    def fill_vat(self, rate: Decimal) -> None:
+        """Fill in VAT amounts not given, at `rate`, then check that the lines balance."""
+        for line in self.lines:
+            if line.vat_amount is None:
+                line.vat_amount = vat_of(line.amount_excl_vat, rate)
+        if self.vat_amount is None:
+            self.vat_amount = (sum((l.vat_amount for l in self.lines), Decimal(0)) if self.lines
+                               else vat_of(self.amount_excl_vat, rate))
+        self.check_balance()
+
+    def check_balance(self) -> None:
         if self.lines:
             total = sum((l.amount_excl_vat + l.vat_amount for l in self.lines), Decimal(0))
             if total != self.amount_excl_vat + self.vat_amount:
                 raise ValueError(f"invoice lines sum to {total}, header total is "
                                  f"{self.amount_excl_vat + self.vat_amount}")
-        return self
 
 
 class InvoiceOut(InvoiceIn):
     id: int
+    vat_amount: Decimal
     amount_total: Decimal
     lines: list[InvoiceLineOut] = []
 
@@ -335,12 +367,17 @@ class ChargeIn(_Base):
     period_start: date
     period_end: date
     due_date: date
-    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2,
+                                     description="Amount excl. VAT")]
     description: str | None = None
+    vat_rate: VatRate | None = Field(None, description="Default: the association's rate (25 %)")
 
 
 class ChargeOut(ChargeIn):
     id: int
+    vat_rate: Decimal
+    vat_amount: Decimal
+    amount_total: Decimal
     owner_invoice_id: int | None = None
 
 
@@ -355,6 +392,8 @@ class ChargeGenerate(_Base):
     instalments: Literal[1, 2, 4, 12] = 12
     due_day: int = Field(1, ge=1, le=28)
     description: str | None = None
+    vat_rate: VatRate | None = Field(None, description="Default: the association's rate (25 %); "
+                                     "annual_amount is excl. VAT")
 
 
 class AllocationIn(_Base):
@@ -598,3 +637,74 @@ class ActionItemIn(_Base):
 
 class ActionItemOut(ActionItemIn):
     id: int
+
+
+# --- Valuation reports (0003) --------------------------------------------------------
+
+ValuationItemKind = Literal["deduction", "improvement", "chattels"]
+
+
+class ValuationItemIn(_Base):
+    kind: ValuationItemKind
+    item_ref: str | None = Field(None, description="Item number in the report, e.g. '3.1'")
+    title: str
+    description: str | None = None
+    amount: PositiveMoney
+    deficit_id: int | None = None
+    improvement_id: int | None = None
+    status: Literal["registered", "remedied", "waived"] = "registered"
+    status_date: date | None = None
+
+    @model_validator(mode="after")
+    def _status_date(self):
+        if self.status != "registered" and self.status_date is None:
+            raise ValueError("status_date is required when an item is remedied or waived")
+        return self
+
+
+class ValuationItemNew(ValuationItemIn):
+    report_id: int
+
+
+class ValuationItemOut(ValuationItemIn):
+    id: int
+    report_id: int
+
+
+class ValuationReportIn(_Base):
+    unit_id: int
+    sale_id: int | None = None
+    report_date: date
+    purpose: Literal["sale", "periodic", "reassessment", "other"] = "sale"
+    status: Literal["draft", "final", "disputed", "superseded"] = "final"
+    valuer_id: int | None = Field(None, description="Counterparty (the valuer's firm)")
+    reference: str | None = None
+    document_id: int | None = None
+    notes: str | None = None
+    items: list[ValuationItemIn] = []
+
+
+class ValuationReportOut(ValuationReportIn):
+    id: int
+    created_at: datetime
+    items: list[ValuationItemOut] = []
+
+
+class UnitDeduction(_Base):
+    unit_id: int
+    report_id: int
+    report_date: date
+    valuation_item_id: int
+    item_ref: str | None
+    title: str
+    description: str | None
+    amount: Decimal
+    deficit_id: int | None
+
+
+class UnitDeductions(_Base):
+    unit_id: int
+    report_id: int | None
+    report_date: date | None
+    total: Decimal
+    items: list[UnitDeduction]

@@ -36,8 +36,15 @@
 {% if chattels %}
 | {{ t.chattels }} | {{ chattels | money(0) }} |
 {% endif %}
+{% for d in deductions %}
+| {{ t.deduction }}: {{ d.description | cell }}{% if d.reference %} ({{ d.reference | cell }}){% endif %} | {{ (-d.amount) | money(0) }} |
+{% endfor %}
 | **{{ t.total_price }}** | **{{ doc.total_price | money(0) }}** |
 
+{% if valuation %}
+<small>{{ t.valuation_basis }} {{ valuation }}.</small>
+
+{% endif %}
 {% if price_note %}
 <small>{{ price_note }}</small>
 

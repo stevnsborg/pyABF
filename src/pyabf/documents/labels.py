@@ -96,6 +96,8 @@ LABELS: dict[str, dict[str, str]] = {
         "price": "Pris",
         "how_to_apply": "Sådan gør du",
         "known_issues": "Kendte forhold",
+        "deduction": "Fradrag",
+        "valuation_basis": "Forbedringer, løsøre og fradrag ifølge",
         "price_note": (
             "Prisen er den maksimale pris efter foreningens seneste "
             "generalforsamlingsgodkendte andelsværdi."
@@ -189,6 +191,8 @@ LABELS: dict[str, dict[str, str]] = {
         "price": "Price",
         "how_to_apply": "How to apply",
         "known_issues": "Known issues",
+        "deduction": "Deduction",
+        "valuation_basis": "Improvements, fittings and deductions according to",
         "price_note": (
             "The price is the maximum price under the share value last "
             "approved by the general meeting."

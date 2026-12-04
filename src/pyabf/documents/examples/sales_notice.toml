@@ -9,6 +9,10 @@ rooms = 3
 share_value = 452_000
 improvements = 38_500
 chattels = 6_000
+valuation = "vurderingsrapport af 20. november 2026"
+deductions = [
+  { description = "Utæt fuge i bruseniche", amount = 4_500, reference = "pkt. 3.1" },
+]
 monthly_charge = 4_250
 available_from = 2027-02-01
 deadline = 2027-01-08

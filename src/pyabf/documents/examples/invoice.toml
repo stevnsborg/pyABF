@@ -4,7 +4,7 @@ style = "style.toml"            # optional: path to the house style, or a [style
 number = "2026-014"
 issue_date = 2026-12-04
 payment_days = 14
-vat_rate = 0.0                  # 0.25 if the association is VAT-registered
+vat_rate = 0.25                 # 25 % moms; 0.0 for exempt supplies
 notes = "Spørgsmål til fakturaen sendes til kasserer@eksempelgaarden.dk."
 
 [recipient]

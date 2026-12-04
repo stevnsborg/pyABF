@@ -235,22 +235,24 @@ def owner_invoice(db: Session, who: Identities, unit_id: int, charges: list[m.Ch
         missing.append("number: assigned when the invoice is issued (POST /owner-invoices/issue)")
 
     paid = _allocated(db, [c.id for c in charges])
-    items = [{"description": _charge_label(c, t, lang), "quantity": 1, "unit_price": float(c.amount)}
-             for c in charges]
+    # Charges are excl. VAT with their own rate; payments already made are incl. VAT (no VAT).
+    items = [{"description": _charge_label(c, t, lang), "quantity": 1, "unit_price": float(c.amount),
+              "vat_rate": float(c.vat_rate)} for c in charges]
     already = sum(paid.values(), Decimal(0))
     if already:
-        items.append({"description": t["already_paid"], "quantity": 1, "unit_price": -float(already)})
+        items.append({"description": t["already_paid"], "quantity": 1, "unit_price": -float(already),
+                      "vat_rate": 0.0})
 
     earliest = min(c.due_date for c in charges)
     due = due_date or max(earliest, issue + timedelta(days=a.payment_days if earliest < issue else 0))
 
     # Arrears on other charges are mentioned, not added.
     other_overdue = db.execute(text("""
-        SELECT coalesce(sum(c.amount - coalesce(p.paid, 0)), 0) FROM oa.charge c
+        SELECT coalesce(sum(c.amount_total - coalesce(p.paid, 0)), 0) FROM oa.charge c
         LEFT JOIN (SELECT charge_id, sum(amount) paid FROM oa.payment_allocation GROUP BY charge_id) p
                ON p.charge_id = c.id
         WHERE c.unit_id = :u AND c.due_date < :d AND NOT (c.id = ANY(:ids))
-          AND c.amount > coalesce(p.paid, 0)"""),
+          AND c.amount_total > coalesce(p.paid, 0)"""),
         {"u": unit.id, "d": issue, "ids": [c.id for c in charges]}).scalar_one()
     notes = t["earlier_arrears"].format(amount=fmt_money(other_overdue, lang)) if other_overdue else None
 
@@ -260,7 +262,7 @@ def owner_invoice(db: Session, who: Identities, unit_id: int, charges: list[m.Ch
         "number": number or t["number_pending"],
         "issue_date": issue.isoformat(),
         "due_date": due.isoformat(),
-        "vat_rate": 0.0,
+        "vat_rate": float(a.default_vat_rate),
         "reference": f"{number} / {unit.unit_no}" if number else None,
         "recipient": _recipient(db, who, unit, issue, t, missing),
         "items": items,
@@ -299,7 +301,8 @@ def payment_reminder(db: Session, who: Identities, unit_id: int, as_of: date | N
                                                 m.Charge.due_date < today)
                          .order_by(m.Charge.due_date, m.Charge.id)).all()
     paid = _allocated(db, [c.id for c in charges])
-    overdue = [(c, paid.get(c.id, Decimal(0))) for c in charges if c.amount > paid.get(c.id, Decimal(0))]
+    overdue = [(c, paid.get(c.id, Decimal(0))) for c in charges
+               if c.amount_total > paid.get(c.id, Decimal(0))]
     if not overdue:
         raise BuildError(422, f"Unit {unit.unit_no} has nothing overdue on {today}")
     deadline = today + timedelta(days=pay_within_days)
@@ -308,10 +311,10 @@ def payment_reminder(db: Session, who: Identities, unit_id: int, as_of: date | N
     rows = [t["reminder_table"], "|---|---|--:|--:|--:|"]
     total = Decimal(0)
     for c, p in overdue:
-        rest = c.amount - p
+        rest = c.amount_total - p
         total += rest
         rows.append(f"| {fmt_date(c.due_date, lang)} | {_charge_label(c, t, lang)} | "
-                    f"{fmt_money(c.amount, lang)} | {fmt_money(p, lang)} | {fmt_money(rest, lang)} |")
+                    f"{fmt_money(c.amount_total, lang)} | {fmt_money(p, lang)} | {fmt_money(rest, lang)} |")
     if reminder_fee:
         total += reminder_fee
         rows.append(f"| | {t['reminder_fee']} | | | {fmt_money(reminder_fee, lang)} |")
@@ -343,6 +346,34 @@ def payment_reminder(db: Session, who: Identities, unit_id: int, as_of: date | N
 # Sales notice
 # ---------------------------------------------------------------------------
 
+def _valuation_report(db: Session, unit_id: int, sale: m.Sale | None, on: date) -> m.ValuationReport | None:
+    """The final valuation report for the sale, else the unit's latest final report up to `on`."""
+    stmt = select(m.ValuationReport).where(m.ValuationReport.unit_id == unit_id,
+                                           m.ValuationReport.status == "final")
+    order = (m.ValuationReport.report_date.desc(), m.ValuationReport.id.desc())
+    if sale is not None:
+        linked = db.scalars(stmt.where(m.ValuationReport.sale_id == sale.id).order_by(*order)).first()
+        if linked is not None:
+            return linked
+    return db.scalars(stmt.where(m.ValuationReport.report_date <= on).order_by(*order)).first()
+
+
+def _deduction(title: str, amount: Decimal, ref: str | None, t: dict) -> dict:
+    d = {"description": title, "amount": float(amount)}
+    if ref:
+        d["reference"] = t["item_ref"].format(ref=ref)
+    return d
+
+
+def _valuation_text(db: Session, report: m.ValuationReport, t: dict, lang: str) -> str:
+    out = t["valuation"].format(date=fmt_date(report.report_date, lang))
+    if report.valuer_id is not None:
+        out += t["valuation_by"].format(valuer=db.get(m.Counterparty, report.valuer_id).name)
+    if report.reference:
+        out += t["valuation_ref"].format(ref=report.reference)
+    return out
+
+
 def sales_notice(db: Session, who: Identities, unit_id: int, sale_id: int | None = None,
                  as_of: date | None = None) -> Draft:
     unit: m.Unit = _get(db, m.Unit, unit_id, "Unit")
@@ -368,11 +399,36 @@ def sales_notice(db: Session, who: Identities, unit_id: int, sale_id: int | None
     if "purchase_price" not in amounts:
         missing.append("share_value: no agreed sale with a purchase_price amount")
 
+    # Improvements, chattels and deductions: the sale's amounts if it has them, else the
+    # registered items of the unit's latest final valuation report.
+    report = _valuation_report(db, unit.id, sale, today)
+    report_items = [i for i in report.items if i.status == "registered"] if report else []
+    deductions: list[dict] = []
+    deduction_rows = [a for a in sale.amounts if a.kind == "deduction"] if sale is not None else []
+    if deduction_rows:
+        for a_ in deduction_rows:
+            item = db.get(m.ValuationItem, a_.valuation_item_id) if a_.valuation_item_id else None
+            deductions.append(_deduction(item.title if item else (a_.description or t["deduction"]),
+                                         a_.amount, item.item_ref if item else None, t))
+        covered = {db.get(m.ValuationItem, a_.valuation_item_id).deficit_id
+                   for a_ in deduction_rows if a_.valuation_item_id}
+    else:
+        picked = [i for i in report_items if i.kind == "deduction"]
+        deductions = [_deduction(i.title, i.amount, i.item_ref, t) for i in picked]
+        covered = {i.deficit_id for i in picked}
+    for kind, key in (("improvement", "improvements"), ("chattels", "chattels")):
+        if key not in amounts:
+            vals = [i.amount for i in report_items if i.kind == kind]
+            if vals:
+                amounts[key] = sum(vals, Decimal(0))
+    if report is None:
+        missing.append("deductions: no final valuation report for the unit (POST /valuation-reports)")
+
     # Monthly charge: recurring charges of the fiscal year that contains `as_of`, per month.
     monthly = None
     fy = _fiscal_year(db, a.id, today)
     if fy is not None:
-        total = db.scalar(select(func.coalesce(func.sum(m.Charge.amount), 0)).where(
+        total = db.scalar(select(func.coalesce(func.sum(m.Charge.amount_total), 0)).where(
             m.Charge.unit_id == unit.id, m.Charge.fiscal_year_id == fy.id,
             m.Charge.kind.in_(RECURRING_CHARGES)))
         months = (fy.end_date.year - fy.start_date.year) * 12 + fy.end_date.month - fy.start_date.month + 1
@@ -388,7 +444,8 @@ def sales_notice(db: Session, who: Identities, unit_id: int, sale_id: int | None
 
     open_states = ("resolved", "wont_fix")
     unit_defs = db.scalars(select(m.Deficit).where(m.Deficit.unit_id == unit.id,
-                                                   m.Deficit.status.not_in(open_states))
+                                                   m.Deficit.status.not_in(open_states),
+                                                   m.Deficit.id.not_in(covered - {None}))
                            .order_by(m.Deficit.identified_date)).all()
     disclosures = []
     for d in unit_defs:
@@ -420,6 +477,8 @@ def sales_notice(db: Session, who: Identities, unit_id: int, sale_id: int | None
         "share_value": _f(amounts.get("purchase_price")),
         "improvements": _f(amounts.get("improvements", Decimal(0))),
         "chattels": _f(amounts.get("chattels", Decimal(0))),
+        "deductions": deductions,
+        "valuation": _valuation_text(db, report, t, lang) if report else None,
         "monthly_charge": round(monthly, 2) if monthly else None,
         "available_from": sale.takeover_date.isoformat() if sale else None,
         "viewings": ["[[viewing time]]"],
@@ -440,7 +499,8 @@ def sales_notice(db: Session, who: Identities, unit_id: int, sale_id: int | None
     return Draft("sales_notice", data, style, missing,
                  {"unit_id": unit.id, "sale_id": sale.id if sale else None,
                   "improvement_ids": [i.id for i in improvements],
-                  "deficit_ids": [d.id for d in unit_defs]})
+                  "deficit_ids": [d.id for d in unit_defs],
+                  "valuation_report_id": report.id if report else None})
 
 
 # ---------------------------------------------------------------------------
@@ -495,11 +555,11 @@ def suggest_agenda_items(db: Session, association_id: int, on: date,
         lines.append(t["finance_invoices"].format(n=inv[0], amount=fmt_money(inv[1], language, 0)))
     arr = db.execute(text("""
         SELECT count(*), coalesce(sum(o), 0) FROM (
-            SELECT c.unit_id, sum(c.amount - coalesce(p.paid, 0)) o FROM oa.charge c
+            SELECT c.unit_id, sum(c.amount_total - coalesce(p.paid, 0)) o FROM oa.charge c
             JOIN oa.unit u ON u.id = c.unit_id AND u.association_id = :a
             LEFT JOIN (SELECT charge_id, sum(amount) paid FROM oa.payment_allocation GROUP BY charge_id) p
                    ON p.charge_id = c.id
-            WHERE c.due_date < :d AND c.amount > coalesce(p.paid, 0) GROUP BY c.unit_id) x"""),
+            WHERE c.due_date < :d AND c.amount_total > coalesce(p.paid, 0) GROUP BY c.unit_id) x"""),
         {"a": association_id, "d": on}).one()
     if arr[0]:
         lines.append(t["finance_arrears"].format(n=arr[0], amount=fmt_money(arr[1], language, 0)))

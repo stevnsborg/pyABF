@@ -10,6 +10,9 @@ receipts and payments, and registered improvements and deficits per unit.
 - `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views.
 - `db/migrations/0002_documents.sql` — additive: sender details, gap-free invoice numbers, invoices to
   owners, board, meetings, agenda items, attendance and action items. See [Documents](#documents).
+- `db/migrations/0003_vat_and_valuation.sql` — additive: 25 % VAT on charges and invoices by default,
+  valuation reports and the deductions (fradrag) registered on a unit. See [VAT](#vat) and
+  [Valuation reports and deductions](#valuation-reports-and-deductions).
 - `db/roles.sql` — `oa_app` (the API, no access to personal data) and `oa_pii` (identity store).
 - `app/` — FastAPI + SQLAlchemy 2. Interactive docs at `/docs`.
 - `tests/` — end-to-end tests against a real PostgreSQL.
@@ -81,7 +84,8 @@ administrator, estate agent ...). Parties are optional pseudonyms in `sale_party
 own row in `sale_amount` — purchase price, chattels, improvements, arrears settled, owner-change fee —
 so you can add kinds without schema changes. `area_m2_at_sale` snapshots the area, so price per m²
 stays right if the unit is later changed. `POST /sales/{id}/complete` ends the sellers' ownership and
-starts the buyers' on the takeover date. `GET /sales/summary?unit_type=3V` gives price statistics per type.
+starts the buyers' on the takeover date. `GET /sales/summary?unit_type=3V` gives price statistics per type,
+with improvements, deductions and the total price (purchase price + chattels + improvements − deductions).
 
 ### 4. Expenditure, receipts and payments
 - **Out:** `invoice` (header, VAT, generated total, link to the scanned `document`) → `invoice_line`
@@ -100,6 +104,51 @@ responsibility (owner / association), estimated cost and status. A deficit can b
 improvement. Both can point to a `work_order` (same fields and lifecycle as the `oa-work-orders`
 register). `v_unit_condition` gives open deficits and remaining improvement value per unit.
 
+### VAT
+
+`association.default_vat_rate` (25 % unless changed) is used whenever a charge or invoice is created
+without its own VAT:
+
+- `charge.amount` is excl. VAT. `vat_rate` defaults to the association's rate; `vat_amount` and
+  `amount_total` are computed (VAT rounded to øre per charge). What an owner owes, pays and is
+  reminded of is `amount_total`: balances, arrears, owner invoices and reminders all use it.
+  `POST /charges/generate` takes `annual_amount` excl. VAT and an optional `vat_rate`.
+- `invoice` and `invoice_line`: without `vat_amount`, each line gets the default rate of its amount
+  and the header gets the sum of the lines (or the rate of its own amount when it has no lines).
+  Give `"vat_amount": "0"` for exempt supplies such as insurance.
+- Charges that existed before the migration keep `vat_rate` 0, so their totals and any payments
+  against them still match.
+- Database triggers apply the same defaults to rows inserted with SQL.
+
+Note: fællesudgifter and boligafgift are normally VAT-exempt (letting of real property), and an
+association may only charge VAT if it is VAT-registered. If that applies to you, set
+`default_vat_rate` to 0 on the association, or `vat_rate` to 0 on the charges in question.
+
+### Valuation reports and deductions
+
+A valuer's report (*vurderingsrapport*) on a unit is a `valuation_report` (date, valuer as a
+counterparty, case number, the PDF as a `document`, optional sale, status `draft` / `final` /
+`disputed` / `superseded`) with `valuation_item`s: `deduction` (fradrag, e.g. for a defect or poor
+maintenance), `improvement` or `chattels`, each with the report's item number, an amount, optional
+links to the `deficit` or `unit_improvement` it concerns, and a status (`registered`, or `remedied` /
+`waived` with a date).
+
+The deductions **registered on a unit** are the `registered` deduction items of its latest final
+report (`v_unit_deduction`, `GET /units/{id}/deductions`).
+
+| Endpoint | |
+|---|---|
+| `POST /valuation-reports` | A report with its items (`items: [...]`) |
+| `GET/PATCH/DELETE /valuation-reports/{id}`, `/valuation-items/{id}` | Edit; e.g. mark an item `remedied` when the seller has fixed it |
+| `GET /units/{id}/deductions` | The registered deductions and their total |
+| `POST /valuation-reports/{id}/apply?sale_id=` | Copy the report's registered deductions onto the sale as `sale_amount` rows of kind `deduction`, one per item (`kinds=improvement&kinds=chattels` also copies those). Repeating it replaces the rows copied earlier, so a remedied item drops out. Only for a final report and an agreed sale |
+
+The sales notice lists each deduction with its item number and subtracts it from the price. It uses
+the sale's `deduction` amounts when there are any, else the registered deductions of the unit's
+report. Without improvement or chattels amounts on the sale, it takes those from the report too, and
+says under the price which report they come from. A defect covered by a deduction is not repeated
+under "known issues".
+
 ## Documents
 
 The `/generate` endpoints build documents from the database and render them with
@@ -116,9 +165,9 @@ Every template has two endpoints:
 
 | Template | Body | Filled from the database | Left to you |
 |---|---|---|---|
-| `owner-invoice` | `unit_id`, `charge_ids` or `due_from`/`due_to`, `issue_date` | Owners' names and address, unit, charge lines and periods, part-payments, due date, earlier arrears, bank details | Number (assigned on issue) |
+| `owner-invoice` | `unit_id`, `charge_ids` or `due_from`/`due_to`, `issue_date` | Owners' names and address, unit, charge lines and periods with each charge's VAT rate, part-payments, due date, earlier arrears, bank details | Number (assigned on issue) |
 | `payment-reminder` | `unit_id`, `as_of`, `reminder_no`, `reminder_fee` | Overdue charges, paid and outstanding per charge, total, deadline, owners, bank details | – |
-| `sales-notice` | `unit_id`, `sale_id`, `as_of` | Address, floor, area (snapshot at sale), rooms, unit type, purchase price, chattels, improvements, takeover date, monthly charge (recurring charges of the year / 12), approved improvements as highlights, open defects in the unit and serious ones in the building as "known issues", contact | Viewings, deadline, how to apply |
+| `sales-notice` | `unit_id`, `sale_id`, `as_of` | Address, floor, area (snapshot at sale), rooms, unit type, purchase price, chattels, improvements, deductions from the valuation report (one line each), takeover date, monthly charge incl. VAT (recurring charges of the year / 12), approved improvements as highlights, open defects in the unit and serious ones in the building as "known issues", contact | Viewings, deadline, how to apply |
 | `agenda` | `meeting_id`, or `association_id` + `meeting_type` + `meeting_date` | Meeting date, time, place, notice text; invited board members with roles; stored items, or suggested items: budget deviations, unpaid supplier invoices, arrears, agreed sales, work orders waiting for the board, serious defects; for general meetings the usual mandatory items | Place and time if not stored |
 | `minutes` | `meeting_id` | Attendance (present, apologies, administrator), chair and minute-taker, quorum, notes, decisions and votes per item and sub-item, action items with owner and due date, next meeting, signature lines | Decisions not yet recorded |
 | `work-order-letter` | `work_order_id`, `letter_date` | Requester's name and address, unit, case ref, board decision ref, who pays, next step; standard text per status | Conditions / reasons |
@@ -199,7 +248,7 @@ From this folder (`database/`):
 ```bash
 docker compose up -d                       # PostgreSQL 16 on localhost:5432
 psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql \
-     -f db/migrations/0002_documents.sql -f db/roles.sql
+     -f db/migrations/0002_documents.sql -f db/migrations/0003_vat_and_valuation.sql -f db/roles.sql
 pip install -r requirements.txt
 pip install -e "..[docs]"                  # optional: rendering of /generate documents (pyabf)
 export DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/oa

@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from datetime import time
 
-from sqlalchemy import Computed, ForeignKey, MetaData, Numeric, text
+from sqlalchemy import Computed, FetchedValue, ForeignKey, MetaData, Numeric, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -40,6 +40,8 @@ class Association(Base):
     vat_registered: Mapped[bool] = mapped_column(server_default=text("false"))
     payment_days: Mapped[int] = mapped_column(server_default="14")
     document_style: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    # 0003_vat_and_valuation
+    default_vat_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), server_default="0.25")
 
 
 class Building(Base):
@@ -150,6 +152,7 @@ class SaleAmount(Base):
     kind: Mapped[str]
     amount: Mapped[Decimal] = mapped_column(Money)
     description: Mapped[str | None]
+    valuation_item_id: Mapped[int | None] = mapped_column(fk("valuation_item.id", ondelete="SET NULL"))
 
 
 # --- 4. Finance ------------------------------------------------------------------
@@ -236,7 +239,7 @@ class Invoice(Base):
     issue_date: Mapped[date]
     due_date: Mapped[date | None]
     amount_excl_vat: Mapped[Decimal] = mapped_column(Money)
-    vat_amount: Mapped[Decimal] = mapped_column(Money, server_default="0")
+    vat_amount: Mapped[Decimal] = mapped_column(Money, server_default=FetchedValue())  # trigger: default VAT
     amount_total: Mapped[Decimal] = mapped_column(Money, Computed("amount_excl_vat + vat_amount"))
     status: Mapped[str] = mapped_column(server_default="received")
     document_id: Mapped[int | None] = mapped_column(fk("document.id"))
@@ -254,7 +257,7 @@ class InvoiceLine(Base):
     unit_id: Mapped[int | None] = mapped_column(fk("unit.id"))
     description: Mapped[str | None]
     amount_excl_vat: Mapped[Decimal] = mapped_column(Money)
-    vat_amount: Mapped[Decimal] = mapped_column(Money, server_default="0")
+    vat_amount: Mapped[Decimal] = mapped_column(Money, server_default=FetchedValue())  # trigger: default VAT
 
 
 class Charge(Base):
@@ -267,8 +270,11 @@ class Charge(Base):
     period_start: Mapped[date]
     period_end: Mapped[date]
     due_date: Mapped[date]
-    amount: Mapped[Decimal] = mapped_column(Money)
+    amount: Mapped[Decimal] = mapped_column(Money)                       # excl. VAT
     description: Mapped[str | None]
+    vat_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4), server_default=FetchedValue())  # trigger
+    vat_amount: Mapped[Decimal] = mapped_column(Money, Computed("round(amount * vat_rate, 2)"))
+    amount_total: Mapped[Decimal] = mapped_column(Money, Computed("amount + round(amount * vat_rate, 2)"))
     owner_invoice_id: Mapped[int | None] = mapped_column(fk("owner_invoice.id", ondelete="SET NULL"))
 
 
@@ -429,3 +435,38 @@ class ActionItem(Base):
     status: Mapped[str] = mapped_column(server_default="open")
     done_date: Mapped[date | None]
     work_order_id: Mapped[int | None] = mapped_column(fk("work_order.id"))
+
+
+# --- 0003: valuation reports (vurderingsrapporter) ----------------------------------
+
+class ValuationReport(Base):
+    __tablename__ = "valuation_report"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    unit_id: Mapped[int] = mapped_column(fk("unit.id", ondelete="CASCADE"))
+    sale_id: Mapped[int | None] = mapped_column(fk("sale.id", ondelete="SET NULL"))
+    report_date: Mapped[date]
+    purpose: Mapped[str] = mapped_column(server_default="sale")
+    status: Mapped[str] = mapped_column(server_default="final")
+    valuer_id: Mapped[int | None] = mapped_column(fk("counterparty.id"))
+    reference: Mapped[str | None]
+    document_id: Mapped[int | None] = mapped_column(fk("document.id"))
+    notes: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+    items: Mapped[list["ValuationItem"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="ValuationItem.id")
+
+
+class ValuationItem(Base):
+    __tablename__ = "valuation_item"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    report_id: Mapped[int] = mapped_column(fk("valuation_report.id", ondelete="CASCADE"))
+    kind: Mapped[str]
+    item_ref: Mapped[str | None]
+    title: Mapped[str]
+    description: Mapped[str | None]
+    amount: Mapped[Decimal] = mapped_column(Money)
+    deficit_id: Mapped[int | None] = mapped_column(fk("deficit.id", ondelete="SET NULL"))
+    improvement_id: Mapped[int | None] = mapped_column(fk("unit_improvement.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(server_default="registered")
+    status_date: Mapped[date | None]

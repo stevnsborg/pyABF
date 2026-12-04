@@ -60,9 +60,10 @@ def seed_world(client):
         "association_id": aid, "fiscal_year_id": fy["id"], "account_id": acc["1010"]["id"],
         "kind": "common_charge", "annual_amount": "114000.00", "instalments": 4}), 201)
     first_1a = next(c for c in charges if c["unit_id"] == units["1A"]["id"] and c["due_date"] == "2026-01-01")
-    ok(client.post("/payments", json={"association_id": aid, "direction": "in", "amount": first_1a["amount"],
+    paid = first_1a["amount_total"]                                     # incl. 25 % VAT
+    ok(client.post("/payments", json={"association_id": aid, "direction": "in", "amount": paid,
                                       "paid_date": "2026-01-02", "unit_id": units["1A"]["id"],
-                                      "allocations": [{"charge_id": first_1a["id"], "amount": first_1a["amount"]}]}),
+                                      "allocations": [{"charge_id": first_1a["id"], "amount": paid}]}),
        201)
     ok(client.put("/budget-lines", json={"fiscal_year_id": fy["id"], "account_id": acc["2400"]["id"],
                                          "amount": "50000"}))
@@ -82,9 +83,28 @@ def seed_world(client):
     ok(client.post("/improvements", json={"unit_id": units["1B"]["id"], "category": "kitchen",
                                            "title": "Nyt køkken", "completed_date": "2022-05-01",
                                            "cost": "120000", "approved": True, "lifespan_years": 15}), 201)
-    ok(client.post("/deficits", json={"unit_id": units["1B"]["id"], "component": "badeværelsesgulv",
-                                      "title": "Revne i flisegulv", "severity": "medium",
-                                      "responsibility": "owner", "estimated_cost": "12000"}), 201)
+    crack = ok(client.post("/deficits", json={"unit_id": units["1B"]["id"], "component": "badeværelsesgulv",
+                                              "title": "Revne i flisegulv", "severity": "medium",
+                                              "responsibility": "owner", "estimated_cost": "12000"}), 201)
+    ok(client.post("/deficits", json={"unit_id": units["1B"]["id"], "component": "dør",
+                                      "title": "Dørpumpe defekt", "severity": "low",
+                                      "responsibility": "owner"}), 201)
+    valuer = ok(client.post("/counterparties", json={"association_id": aid, "name": "Vurdering ApS",
+                                                     "kind": "supplier"}), 201)
+    # An older report that is superseded, and the final one for the sale.
+    ok(client.post("/valuation-reports", json={
+        "unit_id": units["1B"]["id"], "report_date": "2025-03-01", "purpose": "periodic", "status": "superseded",
+        "items": [{"kind": "deduction", "title": "Gammel fradrag", "amount": "99999"}]}), 201)
+    report = ok(client.post("/valuation-reports", json={
+        "unit_id": units["1B"]["id"], "report_date": "2026-04-10", "valuer_id": valuer["id"],
+        "reference": "V-2026-118",
+        "items": [
+            {"kind": "deduction", "item_ref": "3.1", "title": "Revne i flisegulv på badeværelset",
+             "amount": "8000", "deficit_id": crack["id"]},
+            {"kind": "deduction", "item_ref": "3.2", "title": "Manglende fuger i køkken", "amount": "2500"},
+            {"kind": "deduction", "item_ref": "3.3", "title": "Løs stikkontakt", "amount": "500",
+             "status": "remedied", "status_date": "2026-04-15"},
+        ]}), 201)
     roof = ok(client.post("/deficits", json={"building_id": bld["id"], "component": "tag",
                                              "title": "Løse tagsten", "severity": "high",
                                              "responsibility": "association", "due_date": "2026-09-01"}), 201)
@@ -102,7 +122,7 @@ def seed_world(client):
     ok(client.post("/meetings", json={"association_id": aid, "meeting_type": "board",
                                       "meeting_date": "2026-06-17"}), 201)
     return {"a": a, "aid": aid, "units": units, "people": people, "sale": sale, "wo": wo, "roof": roof,
-            "meeting": meeting, "admin": admin, "fy": fy}
+            "meeting": meeting, "admin": admin, "fy": fy, "report": report, "crack": crack}
 
 
 def test_templates_and_style(client, world):
@@ -125,12 +145,16 @@ def test_owner_invoice_prefill_issue_and_rerender(client, world):
     assert d["recipient"]["name"] == "Anna Holm og Bo Holm"
     assert d["recipient"]["address_lines"] == ["Solvej 1, 1. tv.", "2100 København Ø"]
     assert [i["description"] for i in d["items"]] == ["Fællesudgifter, juli–september 2026"]
+    assert d["vat_rate"] == 0.25 and d["items"][0]["vat_rate"] == 0.25
     assert d["due_date"] == "2026-07-01"
     assert "Restance fra tidligere opkrævninger" in d["notes"]     # April charge is unpaid
     assert any(x.startswith("number") for x in draft["missing"])
 
     md = client.post("/generate/owner-invoice?format=md", json=body).text
     assert "[[tildeles ved udstedelse]]" in md and "reg.nr. 1234, konto 0012345678" in md
+    charge = ok(client.get(f"/charges/{draft['sources']['charge_ids'][0]}"))
+    assert "Moms 25 %" in md and charge["vat_amount"] in md.replace(".", "").replace(",", ".")
+    assert f"**Til betaling** | **" in md
 
     inv = ok(client.post("/owner-invoices/issue", json=body), 201)
     assert inv["invoice_no"] == "2026-001" and len(inv["charges"]) == 1
@@ -180,10 +204,17 @@ def test_sales_notice(client, world):
     draft = ok(client.post("/generate/sales-notice/prefill", json=body))
     d = draft["data"]
     assert d["share_value"] == 3150000 and d["chattels"] == 15000
-    assert d["monthly_charge"] == pytest.approx(114000 * 85 / 229 / 12, abs=0.01)
+    assert d["monthly_charge"] == pytest.approx(114000 * 85 / 229 / 12 * 1.25, abs=0.02)   # incl. VAT
     assert d["available_from"] == "2026-07-01" and d["rooms"] == 3
     assert d["highlights"] == ["Nyt køkken (2022)"]
-    assert d["disclosures"][0].startswith("Revne i flisegulv (badeværelsesgulv). Ansvar: ejer.")
+    # Registered deductions from the final valuation report; the remedied one is left out.
+    assert d["deductions"] == [
+        {"description": "Revne i flisegulv på badeværelset", "amount": 8000.0, "reference": "pkt. 3.1"},
+        {"description": "Manglende fuger i køkken", "amount": 2500.0, "reference": "pkt. 3.2"}]
+    assert d["valuation"] == "vurderingsrapport af 10. april 2026 ved Vurdering ApS (sag V-2026-118)"
+    assert draft["sources"]["valuation_report_id"] == world["report"]["id"]
+    # The crack is covered by a deduction, so it is not repeated under known issues.
+    assert d["disclosures"][0].startswith("Dørpumpe defekt (dør). Ansvar: ejer.")
     assert d["disclosures"][1].startswith("Fælles: Løse tagsten (tag), planlagt udbedret senest")
     assert {"viewings", "deadline", "how_to_apply"} <= set(draft["missing"])
     assert draft["sources"]["sale_id"] == world["sale"]["id"]
@@ -192,8 +223,46 @@ def test_sales_notice(client, world):
         **body, "overrides": {"viewings": ["Søndag 7. juni kl. 13-14"], "deadline": "2026-06-10",
                               "how_to_apply": "Kontakt ejendomsmægleren."}}).text
     assert "| Købesum | 3.150.000 kr. |" in md
+    assert "| Fradrag: Revne i flisegulv på badeværelset (pkt. 3.1) | -8.000 kr. |" in md
+    assert "**Samlet pris 3.154.500 kr.**" in md                    # 3.150.000 + 15.000 - 10.500
+    assert "ifølge vurderingsrapport af 10. april 2026 ved Vurdering ApS" in md
     assert "## Kendte forhold" in md and "Søndag 7. juni kl. 13-14" in md
     assert "[[" not in md
+
+
+def test_valuation_deductions_applied_to_sale(client, world):
+    unit, sale, report = world["units"]["1B"]["id"], world["sale"]["id"], world["report"]
+    reg = ok(client.get(f"/units/{unit}/deductions"))
+    assert reg["report_id"] == report["id"] and reg["total"] == "10500.00"
+    assert [i["item_ref"] for i in reg["items"]] == ["3.1", "3.2"]
+    assert ok(client.get(f"/units/{world['units']['1A']['id']}/deductions"))["items"] == []
+
+    # Copy them onto the sale; repeating it does not duplicate.
+    ok(client.post(f"/valuation-reports/{report['id']}/apply?sale_id={sale}"))
+    after = ok(client.post(f"/valuation-reports/{report['id']}/apply"))     # now linked to the sale
+    ded = [a for a in after["amounts"] if a["kind"] == "deduction"]
+    assert [(a["description"], a["amount"]) for a in ded] == [
+        ("3.1 Revne i flisegulv på badeværelset", "8000.00"), ("3.2 Manglende fuger i køkken", "2500.00")]
+    summary = next(r for r in ok(client.get("/sales/summary?status=agreed")) if r["sale_id"] == sale)
+    assert summary["deductions"] == "10500.00" and summary["total_price"] == "3154500.00"
+
+    # An item remedied before the sale drops out when the report is applied again.
+    item = report["items"][1]
+    assert client.patch(f"/valuation-items/{item['id']}", json={"status": "remedied"}).status_code == 409
+    ok(client.patch(f"/valuation-items/{item['id']}",
+                    json={"status": "remedied", "status_date": "2026-05-01"}))
+    after = ok(client.post(f"/valuation-reports/{report['id']}/apply"))
+    assert [a["amount"] for a in after["amounts"] if a["kind"] == "deduction"] == ["8000.00"]
+    draft = ok(client.post("/generate/sales-notice/prefill", json={"unit_id": unit, "as_of": "2026-05-01"}))
+    assert [d["amount"] for d in draft["data"]["deductions"]] == [8000.0]
+
+    # Only a final report, for the same unit, on an agreed sale.
+    draft_report = ok(client.post("/valuation-reports", json={
+        "unit_id": unit, "report_date": "2026-05-02", "status": "draft"}), 201)
+    assert client.post(f"/valuation-reports/{draft_report['id']}/apply?sale_id={sale}").status_code == 409
+    other = ok(client.post("/valuation-reports", json={
+        "unit_id": world["units"]["1A"]["id"], "report_date": "2026-05-02"}), 201)
+    assert client.post(f"/valuation-reports/{other['id']}/apply?sale_id={sale}").status_code == 422
 
 
 def test_suggested_agenda_stored_items_and_render(client, world):
