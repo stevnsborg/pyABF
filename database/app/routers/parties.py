@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from .. import models as m
 from .. import schemas as s
 from ..crud import _get_or_404, crud_router
-from ..db import get_db, get_pii_db
+from ..db import get_pii_db
 
 parties = crud_router(m.Party, s.PartyIn, s.PartyOut, "/parties", "parties",
                       filters=("kind",), delete=False, id_type=uuid.UUID)

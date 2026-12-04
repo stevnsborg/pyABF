@@ -5,12 +5,16 @@ starting point, not part of the installed library.
 
 A PostgreSQL schema and a FastAPI REST API for an owners' association (*ejerforening*):
 units and unit types, pseudonymous ownership, sales with their amounts, expenditure with
-receipts and payments, and registered improvements and deficits per unit.
+receipts and payments, registered improvements and deficits per unit, and encrypted storage
+of documents (invoices, sales statements, valuations, reports) with Danish full-text search.
 
-- `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views.
+- `db/schema.sql` — the database (source of truth). 28 tables (27 in `oa`, 1 in `pii`), 5 reporting views.
+- `db/migrations/` — upgrade scripts for databases created from an earlier `schema.sql`.
 - `db/roles.sql` — `oa_app` (the API, no access to personal data) and `oa_pii` (identity store).
 - `app/` — FastAPI + SQLAlchemy 2. Interactive docs at `/docs`.
-- `tests/` — end-to-end tests against a real PostgreSQL.
+- `tests/` — end-to-end tests against a real PostgreSQL; storage and encryption tests without it.
+- `docs/GDPR.md` — what personal data is where, legal bases, retention, rights, security measures,
+  and what is still open before production.
 - `docs/data-model.html` — interactive diagram of every table, column and foreign key. Open it in a
   browser. Rebuild it after a schema change with `python docs/extract_schema.py <database url>`.
 
@@ -98,7 +102,42 @@ responsibility (owner / association), estimated cost and status. A deficit can b
 improvement. Both can point to a `work_order` (same fields and lifecycle as the `oa-work-orders`
 register). `v_unit_condition` gives open deficits and remaining improvement value per unit.
 
+### 6. Documents
+Files go through the API, which checks, reads, encrypts and stores them:
+
+```
+POST /documents (multipart PDF)
+  → is it a PDF? password-protected? active content (JavaScript, embedded files) → quarantined
+  → extract text; mask CPR numbers; count e-mails and phone numbers → classification
+  → suggest invoice fields (CVR, invoice no., dates, total) in `extracted`, for a person to confirm
+  → encrypt with a new AES-256-GCM key → object storage at assoc/<id>/<sha256>
+  → row in oa.document: metadata, encrypted key, masked text, retention date
+```
+
+| Endpoint | What it does |
+|---|---|
+| `POST /documents` | Upload a PDF (board, administrator) |
+| `GET /documents?association_id=` | Documents the caller may see (metadata) |
+| `GET /documents/search?association_id=&q=` | Danish full-text search, e.g. `q=faldstamme` finds "faldstammen" |
+| `GET /documents/{id}` · `/content` · `/text` | Metadata · the original PDF (integrity-checked) · the masked text |
+| `PATCH /documents/{id}` | Title, kind, classification, links to party/unit/year; legal hold and retention (administrator) |
+| `POST /documents/{id}/links` | Attach to an invoice, payment receipt, sale, improvement, deficit or work order |
+| `GET /documents/{id}/access-log` | Who did what with it (administrator, auditor) |
+| `GET /documents/retention-policy` · `POST /documents/retention/run` | Retention rules · run the deletion job |
+| `GET /parties/{id}/documents` · `POST /parties/{id}/documents/erasure` | GDPR access and erasure requests |
+
+Storage is any S3-compatible server. `docker-compose.yml` starts SeaweedFS (Apache-2.0); Garage
+or Ceph work the same way. `STORAGE_BACKEND=local` keeps files in a folder for development.
+
+**Who can read what.** Until real authentication is added, the caller is taken from the headers
+`X-Actor-Id` (a pseudonymous id), `X-Actor-Role` (`administrator`, `board`, `auditor`, `owner`)
+and, for owners, `X-Actor-Party`, and only when `ACTOR_HEADERS_TRUSTED=1`. The rules are in
+`app/access.py`: the board doesn't see `sensitive` documents, and owners see public documents and
+their own.
+
 ## GDPR notes
+
+See [docs/GDPR.md](docs/GDPR.md) for the full description.
 
 - **Pseudonymised, not anonymous.** While `pii.party_identity` holds a row, the party UUID is
   personal data (GDPR art. 4(5)). Treat the whole database as personal data, with access control,
@@ -111,20 +150,35 @@ register). `v_unit_condition` gives open deficits and remaining improvement valu
 - **Separation.** Run the API as `oa_app`. Enable the identity endpoints only with
   `PII_DATABASE_URL` pointing at the `oa_pii` role, ideally in a separate service with its own audit log.
 - Counterparties are businesses; a sole trader's name is still personal data.
-- Documents (invoices, photos, condition reports) can contain personal data; they live in object
-  storage, referenced by `storage_uri` and `sha256`.
+- **Documents** are encrypted before storage, classified by what they contain, kept only as long as
+  the retention policy says, and every access is logged. Erasure is two steps: first
+  `POST /parties/{id}/documents/erasure`, then `DELETE /parties/{id}/identity`.
 
 ## Run it
 
 From this folder (`database/`):
 
 ```bash
-docker compose up -d                       # PostgreSQL 16 on localhost:5432
+docker compose up -d                       # PostgreSQL 16 on :5432, SeaweedFS S3 on :8333
 psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql -f db/roles.sql
 pip install -r requirements.txt
-export DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/oa
-uvicorn app.main:app --reload              # http://localhost:8000/docs
+cp .env.example .env                       # then set DOCUMENT_MASTER_KEY (command inside)
+set -a; . ./.env; set +a
+ACTOR_HEADERS_TRUSTED=1 uvicorn app.main:app --reload   # http://localhost:8000/docs
 ```
+
+Upload and download a PDF:
+
+```bash
+H='-H X-Actor-Id:u-admin-1 -H X-Actor-Role:administrator'
+curl $H -F association_id=1 -F kind=invoice -F title="Insurance 2026" -F issued_date=2026-01-15 \
+     -F file=@invoice.pdf http://localhost:8000/documents
+curl $H -o copy.pdf http://localhost:8000/documents/1/content
+```
+
+Upgrading a database created from the first version of `schema.sql`:
+`psql ... -f db/migrations/0002_documents.sql`. It stops if `oa.document` already has rows,
+because those pointed at unencrypted files: re-upload them through the API first.
 
 Tests (create and drop a database `oa_test`; skipped when PostgreSQL is not reachable). The
 repository's default `pytest` run only collects `tests/` and `README.md`, so it does not run these:
@@ -140,7 +194,8 @@ a sub-ledger for tracking, not a full double-entry system; actual expense is cou
 
 Next steps worth considering:
 1. **Migrations:** put `schema.sql` under Alembic as revision 0001.
-2. **Authentication and authorisation:** board, administrator, owner (sees own unit only).
+2. **Authentication:** replace the `X-Actor-*` headers with real login; the role rules for
+   documents are already in `app/access.py`. See the open items in `docs/GDPR.md`.
 3. **Audit log:** a trigger-based `audit.change_log` for who changed what.
 4. **Imports:** the administrator's account statement (see `pyabf.budget.load_balance_sheet_csv`),
    bank CSV for payments, BBR/OIS for units (`pyabf.ois`).

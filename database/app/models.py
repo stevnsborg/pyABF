@@ -4,7 +4,8 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Computed, ForeignKey, MetaData, Numeric, text
+from sqlalchemy import Computed, ForeignKey, LargeBinary, MetaData, Numeric, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 Money = Numeric(14, 2)
@@ -179,16 +180,47 @@ class Counterparty(Base):
 
 
 class Document(Base):
+    """Metadata of a stored file. The `search` column (tsvector) is generated in the database."""
+
     __tablename__ = "document"
     id: Mapped[int] = mapped_column(primary_key=True)
     association_id: Mapped[int] = mapped_column(fk("association.id"))
     kind: Mapped[str]
     title: Mapped[str]
-    storage_uri: Mapped[str]
-    sha256: Mapped[str | None]
-    mime_type: Mapped[str | None]
+    status: Mapped[str] = mapped_column(server_default="available")
+    classification: Mapped[str] = mapped_column(server_default="internal")
+    party_id: Mapped[uuid.UUID | None] = mapped_column(fk("party.id"))
+    unit_id: Mapped[int | None] = mapped_column(fk("unit.id"))
+    fiscal_year_id: Mapped[int | None] = mapped_column(fk("fiscal_year.id"))
     issued_date: Mapped[date | None]
+    mime_type: Mapped[str] = mapped_column(server_default="application/pdf")
+    size_bytes: Mapped[int | None]
+    page_count: Mapped[int | None]
+    sha256: Mapped[str]
+    storage_key: Mapped[str | None]
+    key_id: Mapped[str | None]
+    wrapped_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    extracted: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+    content_text: Mapped[str | None] = mapped_column(deferred=True)
+    retention_until: Mapped[date | None]
+    legal_hold: Mapped[bool] = mapped_column(server_default=text("false"))
+    supersedes_id: Mapped[int | None] = mapped_column(fk("document.id"))
+    uploaded_by: Mapped[str | None]
     uploaded_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    erasure_requested_at: Mapped[datetime | None]
+    deleted_at: Mapped[datetime | None]
+
+
+class DocumentAccessLog(Base):
+    __tablename__ = "document_access_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int | None] = mapped_column(fk("document.id", ondelete="CASCADE"))
+    party_id: Mapped[uuid.UUID | None] = mapped_column(fk("party.id"))
+    at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    actor: Mapped[str]
+    role: Mapped[str]
+    action: Mapped[str]
+    detail: Mapped[dict] = mapped_column(JSONB, server_default="{}")
 
 
 class WorkOrder(Base):
@@ -323,3 +355,29 @@ class Deficit(Base):
     resolved_date: Mapped[date | None]
     resolved_by_improvement_id: Mapped[int | None] = mapped_column(fk("unit_improvement.id"))
     work_order_id: Mapped[int | None] = mapped_column(fk("work_order.id"))
+
+
+# --- Document links ------------------------------------------------------------------------
+
+class ImprovementDocument(Base):
+    __tablename__ = "improvement_document"
+    improvement_id: Mapped[int] = mapped_column(fk("unit_improvement.id", ondelete="CASCADE"), primary_key=True)
+    document_id: Mapped[int] = mapped_column(fk("document.id", ondelete="CASCADE"), primary_key=True)
+
+
+class DeficitDocument(Base):
+    __tablename__ = "deficit_document"
+    deficit_id: Mapped[int] = mapped_column(fk("deficit.id", ondelete="CASCADE"), primary_key=True)
+    document_id: Mapped[int] = mapped_column(fk("document.id", ondelete="CASCADE"), primary_key=True)
+
+
+class SaleDocument(Base):
+    __tablename__ = "sale_document"
+    sale_id: Mapped[int] = mapped_column(fk("sale.id", ondelete="CASCADE"), primary_key=True)
+    document_id: Mapped[int] = mapped_column(fk("document.id", ondelete="CASCADE"), primary_key=True)
+
+
+class WorkOrderDocument(Base):
+    __tablename__ = "work_order_document"
+    work_order_id: Mapped[int] = mapped_column(fk("work_order.id", ondelete="CASCADE"), primary_key=True)
+    document_id: Mapped[int] = mapped_column(fk("document.id", ondelete="CASCADE"), primary_key=True)

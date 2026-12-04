@@ -226,20 +226,64 @@ class CounterpartyOut(CounterpartyIn):
     id: int
 
 
-class DocumentIn(_Base):
-    association_id: int
-    kind: Literal["invoice", "receipt", "credit_note", "quote", "statement", "inspection_report",
-                  "condition_report", "contract", "photo", "other"]
-    title: str
-    storage_uri: str
-    sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
-    mime_type: str | None = None
-    issued_date: date | None = None
+DocumentKind = Literal["invoice", "receipt", "credit_note", "quote", "statement", "sales_statement",
+                       "valuation", "inspection_report", "condition_report", "energy_label", "contract",
+                       "insurance_policy", "minutes", "bylaws", "photo", "other"]
+Classification = Literal["public", "internal", "personal", "sensitive"]
 
 
-class DocumentOut(DocumentIn):
+class DocumentOut(_Base):
+    """Metadata only. The file is at /documents/{id}/content and the text at /documents/{id}/text."""
+
     id: int
+    association_id: int
+    kind: str
+    title: str
+    status: str
+    classification: str
+    party_id: uuid.UUID | None
+    unit_id: int | None
+    fiscal_year_id: int | None
+    issued_date: date | None
+    mime_type: str
+    size_bytes: int | None
+    page_count: int | None
+    sha256: str
+    extracted: dict
+    retention_until: date | None
+    legal_hold: bool
+    supersedes_id: int | None
+    uploaded_by: str | None
     uploaded_at: datetime
+    erasure_requested_at: datetime | None
+    deleted_at: datetime | None
+
+
+class DocumentPatch(_Base):
+    title: str | None = Field(None, min_length=1, max_length=200)
+    kind: DocumentKind | None = None
+    classification: Classification | None = None
+    issued_date: date | None = None
+    party_id: uuid.UUID | None = None
+    unit_id: int | None = None
+    fiscal_year_id: int | None = None
+    retention_until: date | None = None
+    legal_hold: bool | None = None
+
+
+class DocumentLinkIn(_Base):
+    target: Literal["invoice", "payment_receipt", "sale", "improvement", "deficit", "work_order"]
+    target_id: int
+
+
+class DocumentSearchHit(_Base):
+    id: int
+    title: str
+    kind: str
+    classification: str
+    issued_date: date | None
+    rank: float
+    snippet: str | None
 
 
 class WorkOrderIn(_Base):

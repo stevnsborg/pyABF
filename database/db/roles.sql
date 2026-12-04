@@ -16,3 +16,7 @@ REVOKE ALL ON SCHEMA pii FROM PUBLIC, oa_app;
 GRANT USAGE ON SCHEMA pii TO oa_pii;
 GRANT SELECT, INSERT, UPDATE, DELETE ON pii.party_identity TO oa_pii;
 GRANT SELECT, UPDATE (erased_at) ON oa.party TO oa_pii;
+
+-- The access log is append-only for the API: it may add entries and prune old ones,
+-- but never rewrite them.
+REVOKE UPDATE ON oa.document_access_log FROM oa_app;

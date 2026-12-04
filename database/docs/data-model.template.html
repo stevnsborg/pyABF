@@ -168,8 +168,8 @@ const DATA = /*DATA*/;
 const DOMAINS = [
   { id: "owners", label: "Owners & sales", tables: ["party", "party_identity", "ownership", "sale", "sale_party", "sale_amount", "sale_document"] },
   { id: "structure", label: "Units & types", tables: ["association", "building", "unit_type", "unit"] },
-  { id: "condition", label: "Condition & work", tables: ["work_order", "unit_improvement", "improvement_document", "deficit", "deficit_document"] },
-  { id: "ledger", label: "Ledger setup", tables: ["document", "counterparty", "fiscal_year", "account", "budget_line"] },
+  { id: "condition", label: "Condition & work", tables: ["work_order", "work_order_document", "unit_improvement", "improvement_document", "deficit", "deficit_document"] },
+  { id: "ledger", label: "Documents & ledger", tables: ["document", "document_access_log", "counterparty", "fiscal_year", "account", "budget_line"] },
   { id: "money", label: "Money in & out", tables: ["invoice", "invoice_line", "charge", "payment", "payment_allocation"] },
 ];
 const DESC = {
@@ -189,7 +189,9 @@ const DESC = {
   improvement_document: "Documents proving an improvement (invoices, photos, approval letter).",
   deficit: "A deficit (mangel) that needs fixing, on a unit or on a building's common areas.",
   deficit_document: "Documents describing a deficit (inspection report, photos).",
-  document: "Invoices, receipts, quotes, reports and photos. The file lives in object storage; this row points to it.",
+  document: "Invoices, receipts, sales statements, valuations, reports, photos. The file is encrypted with its own key and kept in S3-compatible storage; this row holds the metadata, the wrapped key, the CPR-masked text for Danish search, the classification and the retention date.",
+  document_access_log: "Every upload, download, text read, search, change, refusal, erasure and retention deletion, by pseudonymous user id. Append-only for the API role.",
+  work_order_document: "Documents attached to a work order (quotes, invoices, photos).",
   counterparty: "Businesses the association deals with: contractors, suppliers, utilities, the administrator.",
   fiscal_year: "A financial year. Periods may not overlap.",
   account: "The chart of accounts, using the administrator's account numbers.",
