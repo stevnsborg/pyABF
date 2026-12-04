@@ -1,0 +1,41 @@
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+from .routers import condition, finance, parties, sales, structure
+
+app = FastAPI(
+    title="Owners' association API",
+    version="0.1.0",
+    description="Units and unit types, pseudonymous ownership, sales, expenditure and payments, "
+                "and per-unit improvements and deficits. PostgreSQL schema: db/schema.sql.",
+)
+
+for module in (structure, parties, sales, finance, condition):
+    for router in module.routers:
+        app.include_router(router)
+
+
+@app.exception_handler(IntegrityError)
+def integrity_error(request: Request, exc: IntegrityError):
+    # Foreign key, unique, check and exclusion violations -> 409 with the constraint name.
+    diag = getattr(exc.orig, "diag", None)
+    return JSONResponse(status_code=409, content={
+        "detail": "Constraint violation",
+        "constraint": getattr(diag, "constraint_name", None),
+        "message": getattr(diag, "message_primary", str(exc.orig)),
+    })
+
+
+@app.exception_handler(DBAPIError)
+def db_error(request: Request, exc: DBAPIError):
+    diag = getattr(exc.orig, "diag", None)
+    return JSONResponse(status_code=400, content={
+        "detail": "Database rejected the request",
+        "message": getattr(diag, "message_primary", str(exc.orig)),
+    })
+
+
+@app.get("/health", tags=["meta"])
+def health():
+    return {"status": "ok"}

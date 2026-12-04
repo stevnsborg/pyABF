@@ -361,6 +361,14 @@ in which the andel is worth less.
 
 See `ABTR1976/monte_carlo_example.py` for a worked example.
 
+## Database and REST API (separate)
+
+[`database/`](database/) holds a PostgreSQL schema and a FastAPI starting point for an owners'
+association (*ejerforening*): units and unit types, pseudonymous (GDPR) ownership, sales and their
+amounts, expenditure with receipts and payments, and improvements and deficits per unit. It does
+not depend on the `pyabf` package and is not installed with it. See
+[database/README.md](database/README.md) and the diagram in `database/docs/data-model.html`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
