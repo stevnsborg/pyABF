@@ -1,0 +1,468 @@
+"""Pydantic request/response models. Literal types mirror the CHECK constraints in db/schema.sql."""
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Any, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
+
+Money = Annotated[Decimal, Field(max_digits=14, decimal_places=2)]
+PositiveMoney = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
+Share = Annotated[Decimal, Field(gt=0, le=1, max_digits=5, decimal_places=4)]
+Payer = Literal["owner", "association", "insurance", "shared"]
+
+
+class _Base(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+
+def partial(model: type[BaseModel], name: str) -> type[BaseModel]:
+    """PATCH body: every field of `model` optional, no defaults applied."""
+    fields: dict[str, Any] = {
+        k: (Optional[f.annotation], None) for k, f in model.model_fields.items()
+    }
+    return create_model(name, __base__=_Base, **fields)
+
+
+# --- Structure --------------------------------------------------------------------
+
+class AssociationIn(_Base):
+    name: str
+    cvr: str | None = None
+    address: str | None = None
+    fiscal_year_start_month: int = Field(1, ge=1, le=12)
+
+
+class AssociationOut(AssociationIn):
+    id: int
+    created_at: datetime
+
+
+class BuildingIn(_Base):
+    association_id: int
+    name: str
+    address: str | None = None
+    bfe_number: int | None = None
+    built_year: int | None = None
+
+
+class BuildingOut(BuildingIn):
+    id: int
+
+
+class UnitTypeIn(_Base):
+    association_id: int
+    code: str
+    name: str
+    category: Literal["residential", "commercial", "storage", "parking", "other"] = "residential"
+    rooms: int | None = Field(None, ge=0)
+    typical_area_m2: Decimal | None = Field(None, gt=0)
+    description: str | None = None
+
+
+class UnitTypeOut(UnitTypeIn):
+    id: int
+
+
+class UnitIn(_Base):
+    association_id: int
+    building_id: int | None = None
+    unit_type_id: int
+    unit_no: str
+    address: str | None = None
+    floor: str | None = None
+    door: str | None = None
+    area_m2: Decimal = Field(gt=0)
+    rooms: int | None = Field(None, ge=0)
+    allocation_numerator: Decimal = Field(ge=0, description="fordelingstal")
+    bbr_unit_id: uuid.UUID | None = None
+    active: bool = True
+
+
+class UnitOut(UnitIn):
+    id: int
+
+
+# --- Parties and ownership -----------------------------------------------------------
+
+class PartyIn(_Base):
+    kind: Literal["person", "company", "estate", "association", "unknown"] = "person"
+
+
+class PartyOut(PartyIn):
+    id: uuid.UUID
+    created_at: datetime
+    erased_at: datetime | None
+
+
+class PartyIdentityIn(_Base):
+    full_name: str
+    email: str | None = None
+    phone: str | None = None
+    postal_address: str | None = None
+
+
+class PartyIdentityOut(PartyIdentityIn):
+    party_id: uuid.UUID
+    updated_at: datetime
+
+
+class OwnershipIn(_Base):
+    unit_id: int
+    party_id: uuid.UUID
+    share: Share = Decimal(1)
+    valid_from: date
+    valid_to: date | None = None
+
+
+class OwnershipOut(OwnershipIn):
+    id: int
+    sale_id: int | None
+
+
+# --- Sales --------------------------------------------------------------------------------
+
+SaleAmountKind = Literal["purchase_price", "chattels", "improvements", "arrears_settled",
+                         "owner_change_fee", "reserve_fund_share", "other"]
+
+
+class SalePartyIn(_Base):
+    party_id: uuid.UUID
+    role: Literal["seller", "buyer"]
+    share: Share = Decimal(1)
+
+
+class SaleAmountIn(_Base):
+    kind: SaleAmountKind
+    amount: PositiveMoney
+    description: str | None = None
+
+
+class SaleAmountOut(SaleAmountIn):
+    id: int
+
+
+class SaleIn(_Base):
+    unit_id: int
+    status: Literal["agreed", "completed", "cancelled"] = "agreed"
+    sale_type: Literal["free_market", "family", "forced", "other"] = "free_market"
+    source: Literal["land_registry", "administrator", "owner_notice", "estate_agent", "other"] = "administrator"
+    agreement_date: date | None = None
+    takeover_date: date
+    area_m2_at_sale: Decimal | None = Field(None, gt=0)
+    notes: str | None = None
+    parties: list[SalePartyIn] = []
+    amounts: list[SaleAmountIn] = []
+
+
+class SaleOut(SaleIn):
+    id: int
+    created_at: datetime
+    amounts: list[SaleAmountOut] = []
+
+
+class SaleSummary(_Base):
+    sale_id: int
+    unit_id: int
+    unit_no: str
+    unit_type: str
+    status: str
+    sale_type: str
+    agreement_date: date | None
+    takeover_date: date
+    area_m2: Decimal
+    purchase_price: Decimal
+    chattels: Decimal
+    arrears_settled: Decimal
+    price_per_m2: Decimal
+
+
+# --- Finance --------------------------------------------------------------------------------
+
+class FiscalYearIn(_Base):
+    association_id: int
+    label: str
+    start_date: date
+    end_date: date
+    closed: bool = False
+
+
+class FiscalYearOut(FiscalYearIn):
+    id: int
+
+
+class AccountIn(_Base):
+    association_id: int
+    number: str
+    name: str
+    kind: Literal["income", "expense", "asset", "liability", "equity"]
+    parent_id: int | None = None
+
+
+class AccountOut(AccountIn):
+    id: int
+
+
+class BudgetLineIn(_Base):
+    fiscal_year_id: int
+    account_id: int
+    amount: Money
+
+
+class BudgetLineOut(BudgetLineIn):
+    pass
+
+
+class CounterpartyIn(_Base):
+    association_id: int
+    name: str
+    cvr: str | None = None
+    kind: Literal["contractor", "supplier", "utility", "administrator", "authority",
+                  "insurer", "bank", "other"] = "supplier"
+
+
+class CounterpartyOut(CounterpartyIn):
+    id: int
+
+
+class DocumentIn(_Base):
+    association_id: int
+    kind: Literal["invoice", "receipt", "credit_note", "quote", "statement", "inspection_report",
+                  "condition_report", "contract", "photo", "other"]
+    title: str
+    storage_uri: str
+    sha256: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    mime_type: str | None = None
+    issued_date: date | None = None
+
+
+class DocumentOut(DocumentIn):
+    id: int
+    uploaded_at: datetime
+
+
+class WorkOrderIn(_Base):
+    association_id: int
+    ref: str = Field(pattern=r"^WO-\d{4}-\d{3,}$")
+    type: Literal["alteration", "repair", "maintenance", "common_area", "other"]
+    unit_id: int | None = None
+    title: str
+    requested_by_role: Literal["owner", "board", "administrator", "other"] | None = None
+    requested_by_party: uuid.UUID | None = None
+    status: Literal["received", "info_requested", "under_review", "quote_requested", "approved",
+                    "approved_with_conditions", "rejected", "ordered", "in_progress", "completed",
+                    "inspected", "closed", "cancelled"] = "received"
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+    contractor_id: int | None = None
+    received_date: date | None = None
+    due_date: date | None = None
+    est_cost: PositiveMoney | None = None
+    actual_cost: PositiveMoney | None = None
+    payer: Payer | None = None
+    approval_ref: str | None = None
+    next_action: str | None = None
+    notes: str | None = None
+
+
+class WorkOrderOut(WorkOrderIn):
+    id: int
+    received_date: date
+    updated_at: datetime
+
+
+class InvoiceLineIn(_Base):
+    account_id: int
+    unit_id: int | None = None
+    description: str | None = None
+    amount_excl_vat: Money
+    vat_amount: Money = Decimal(0)
+
+
+class InvoiceLineOut(InvoiceLineIn):
+    id: int
+
+
+class InvoiceIn(_Base):
+    association_id: int
+    counterparty_id: int
+    invoice_no: str
+    issue_date: date
+    due_date: date | None = None
+    amount_excl_vat: Money
+    vat_amount: Money = Decimal(0)
+    status: Literal["received", "approved", "paid", "disputed", "cancelled"] = "received"
+    document_id: int | None = None
+    work_order_id: int | None = None
+    notes: str | None = None
+    lines: list[InvoiceLineIn] = []
+
+    @model_validator(mode="after")
+    def _lines_balance(self):
+        if self.lines:
+            total = sum((l.amount_excl_vat + l.vat_amount for l in self.lines), Decimal(0))
+            if total != self.amount_excl_vat + self.vat_amount:
+                raise ValueError(f"invoice lines sum to {total}, header total is "
+                                 f"{self.amount_excl_vat + self.vat_amount}")
+        return self
+
+
+class InvoiceOut(InvoiceIn):
+    id: int
+    amount_total: Decimal
+    lines: list[InvoiceLineOut] = []
+
+
+class ChargeIn(_Base):
+    unit_id: int
+    fiscal_year_id: int
+    account_id: int
+    kind: Literal["common_charge", "reserve_fund", "extra_charge", "heating_aconto",
+                  "water_aconto", "fee", "other"]
+    period_start: date
+    period_end: date
+    due_date: date
+    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+    description: str | None = None
+
+
+class ChargeOut(ChargeIn):
+    id: int
+
+
+class ChargeGenerate(_Base):
+    """Split an annual amount over all active units by fordelingstal, in N instalments."""
+
+    association_id: int
+    fiscal_year_id: int
+    account_id: int
+    kind: Literal["common_charge", "reserve_fund", "extra_charge", "heating_aconto", "water_aconto"]
+    annual_amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+    instalments: Literal[1, 2, 4, 12] = 12
+    due_day: int = Field(1, ge=1, le=28)
+    description: str | None = None
+
+
+class AllocationIn(_Base):
+    invoice_id: int | None = None
+    charge_id: int | None = None
+    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+
+    @model_validator(mode="after")
+    def _one_target(self):
+        if (self.invoice_id is None) == (self.charge_id is None):
+            raise ValueError("set exactly one of invoice_id or charge_id")
+        return self
+
+
+class AllocationOut(AllocationIn):
+    id: int
+
+
+class PaymentIn(_Base):
+    association_id: int
+    direction: Literal["in", "out"]
+    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+    paid_date: date
+    method: Literal["bank_transfer", "betalingsservice", "card", "mobilepay", "cash",
+                    "offset", "other"] = "bank_transfer"
+    bank_reference: str | None = None
+    counterparty_id: int | None = None
+    unit_id: int | None = None
+    receipt_document_id: int | None = None
+    notes: str | None = None
+    allocations: list[AllocationIn] = []
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.direction == "out" and self.counterparty_id is None:
+            raise ValueError("outgoing payments need counterparty_id")
+        if sum((a.amount for a in self.allocations), Decimal(0)) > self.amount:
+            raise ValueError("allocations exceed the payment amount")
+        return self
+
+
+class PaymentOut(PaymentIn):
+    id: int
+    allocations: list[AllocationOut] = []
+
+
+class UnitBalance(_Base):
+    unit_id: int
+    unit_no: str
+    charged: Decimal
+    paid: Decimal
+    outstanding: Decimal
+    overdue: Decimal
+
+
+# --- Condition ------------------------------------------------------------------------------
+
+class ImprovementIn(_Base):
+    unit_id: int
+    work_order_id: int | None = None
+    category: Literal["kitchen", "bathroom", "floor", "windows", "doors", "electrical",
+                      "plumbing", "heating", "walls", "balcony", "other"]
+    title: str
+    description: str | None = None
+    completed_date: date
+    cost: PositiveMoney
+    paid_by: Payer = "owner"
+    approved: bool = False
+    approval_ref: str | None = None
+    lifespan_years: int | None = Field(None, gt=0)
+    depreciation: Literal["linear", "none"] = "linear"
+
+    @model_validator(mode="after")
+    def _lifespan(self):
+        if self.depreciation == "linear" and self.lifespan_years is None:
+            raise ValueError("linear depreciation needs lifespan_years")
+        return self
+
+
+class ImprovementOut(ImprovementIn):
+    id: int
+    registered_at: datetime
+
+
+class DeficitIn(_Base):
+    unit_id: int | None = None
+    building_id: int | None = None
+    component: str
+    title: str
+    description: str | None = None
+    severity: Literal["low", "medium", "high", "critical"] = "medium"
+    status: Literal["open", "planned", "in_progress", "resolved", "wont_fix"] = "open"
+    source: Literal["inspection", "owner_report", "board", "condition_report",
+                    "energy_label", "authority", "other"] = "inspection"
+    responsibility: Literal["owner", "association", "shared", "unknown"] = "unknown"
+    identified_date: date | None = None
+    due_date: date | None = None
+    estimated_cost: PositiveMoney | None = None
+    resolved_date: date | None = None
+    resolved_by_improvement_id: int | None = None
+    work_order_id: int | None = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.unit_id is None and self.building_id is None:
+            raise ValueError("set unit_id or building_id")
+        if (self.status == "resolved") != (self.resolved_date is not None):
+            raise ValueError("resolved_date is required exactly when status is 'resolved'")
+        return self
+
+
+class DeficitOut(DeficitIn):
+    id: int
+    identified_date: date
+
+
+class UnitCondition(_Base):
+    unit_id: int
+    unit_no: str
+    open_deficits: int
+    open_high_or_critical: int
+    open_deficit_est_cost: Decimal
+    improvements: int
+    improvement_cost: Decimal
+    improvement_remaining_value: Decimal
