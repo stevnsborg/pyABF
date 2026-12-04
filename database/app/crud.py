@@ -1,6 +1,6 @@
 """A small factory for the plain list/get/create/patch/delete endpoints."""
 
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -21,11 +21,13 @@ def crud_router(
     nested: dict[str, type] | None = None,
     delete: bool = True,
     id_type: type = int,
+    prepare: Callable[[Session, Any], None] | None = None,
 ) -> APIRouter:
     """Build CRUD routes for `model`.
 
     filters: column names accepted as exact-match query parameters on the list endpoint.
     nested:  {field: child model} for list fields in schema_in created together with the parent.
+    prepare: called with (db, body) before a create, e.g. to fill defaults; a ValueError is a 422.
     """
     router = APIRouter(prefix=prefix, tags=[tag])
     schema_patch = partial(schema_in, f"{schema_in.__name__}Patch")
@@ -47,6 +49,11 @@ def crud_router(
 
     @router.post("", response_model=schema_out, status_code=201)
     def create_item(body: schema_in, db: Session = Depends(get_db)):  # type: ignore[valid-type]
+        if prepare is not None:
+            try:
+                prepare(db, body)
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from None
         data = body.model_dump(exclude_unset=True, exclude=set(nested))
         obj = model(**data)
         for field, child in nested.items():

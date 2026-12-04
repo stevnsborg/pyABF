@@ -50,6 +50,8 @@ def client(storage_dir):
         conn.execute(f"CREATE DATABASE {DB_NAME}")
     with psycopg.connect(_url_for(DB_NAME), autocommit=True) as conn:
         conn.execute((ROOT / "db" / "schema.sql").read_text())
+        for migration in sorted((ROOT / "db" / "migrations").glob("*.sql")):
+            conn.execute(migration.read_text())
 
     url = _url_for(DB_NAME).replace("postgresql://", "postgresql+psycopg://", 1)
     os.environ["DATABASE_URL"] = url

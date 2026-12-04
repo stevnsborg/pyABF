@@ -26,26 +26,35 @@ class Rule:
     reason: str
 
 
+_BOOKS = "Bookkeeping Act: 5 years after the financial year"
+
 POLICY: dict[str, Rule] = {
     # Accounting material: Bookkeeping Act, 5 years from the end of the financial year.
-    "invoice":          Rule(5, "fiscal_year_end", "internal", "Bookkeeping Act: 5 years after the financial year"),
-    "receipt":          Rule(5, "fiscal_year_end", "internal", "Bookkeeping Act: 5 years after the financial year"),
-    "credit_note":      Rule(5, "fiscal_year_end", "internal", "Bookkeeping Act: 5 years after the financial year"),
-    "statement":        Rule(5, "fiscal_year_end", "internal", "Bookkeeping Act: 5 years after the financial year"),
-    "sales_statement":  Rule(5, "fiscal_year_end", "personal", "Settlement with buyer/seller is accounting material"),
+    "invoice":           Rule(5, "fiscal_year_end", "internal", _BOOKS),
+    "receipt":           Rule(5, "fiscal_year_end", "internal", _BOOKS),
+    "credit_note":       Rule(5, "fiscal_year_end", "internal", _BOOKS),
+    "statement":         Rule(5, "fiscal_year_end", "internal", _BOOKS),
+    # Generated for one owner (/generate, /owner-invoices): about a person, and accounting material.
+    "owner_invoice":     Rule(5, "fiscal_year_end", "personal", _BOOKS + " (invoice to an owner)"),
+    "payment_reminder":  Rule(5, "fiscal_year_end", "personal", _BOOKS + " (documents a claim)"),
+    "sales_statement":   Rule(5, "fiscal_year_end", "personal", "Settlement with buyer/seller is accounting material"),
+    "sales_notice":      Rule(5, "fiscal_year_end", "personal", "Basis for the settlement on sale (ejendomsmægler)"),
     # Decided case by case.
-    "quote":            Rule(3, "issued_year_end", "internal", "Ordinary limitation period (3 years)"),
-    "contract":         Rule(None, "", "internal", "Contract term + 5 years: set when the contract ends"),
-    "insurance_policy": Rule(None, "", "internal", "Policy term + claims period: set when it ends"),
-    "photo":            Rule(None, "", "personal", "Keep while the case it documents is relevant"),
-    "other":            Rule(None, "", "internal", "Decide per document"),
+    "quote":             Rule(3, "issued_year_end", "internal", "Ordinary limitation period (3 years)"),
+    "letter":            Rule(3, "issued_year_end", "personal", "Correspondence with one person: limitation period"),
+    "contract":          Rule(None, "", "internal", "Contract term + 5 years: set when the contract ends"),
+    "insurance_policy":  Rule(None, "", "internal", "Policy term + claims period: set when it ends"),
+    "photo":             Rule(None, "", "personal", "Keep while the case it documents is relevant"),
+    "other":             Rule(None, "", "internal", "Decide per document"),
     # Building and governance records: kept for the life of the building / association.
-    "valuation":        Rule(None, "", "internal", "Basis for budgets and loans"),
+    "valuation_report":  Rule(None, "", "personal", "Unit history; deductions are settled on a sale"),
     "inspection_report": Rule(None, "", "internal", "Building history"),
-    "condition_report": Rule(None, "", "internal", "Building history"),
-    "energy_label":     Rule(None, "", "internal", "Building history"),
-    "minutes":          Rule(None, "", "personal", "Governance record"),
-    "bylaws":           Rule(None, "", "public", "Governance record"),
+    "condition_report":  Rule(None, "", "internal", "Building history"),
+    "energy_label":      Rule(None, "", "internal", "Building history"),
+    "agenda":            Rule(None, "", "internal", "Governance record"),
+    "minutes":           Rule(None, "", "personal", "Governance record"),
+    "notice":            Rule(None, "", "internal", "Governance record (notices to all owners)"),
+    "bylaws":            Rule(None, "", "public", "Governance record"),
 }
 
 

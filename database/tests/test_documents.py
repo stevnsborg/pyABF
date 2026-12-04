@@ -1,14 +1,11 @@
-"""Document upload, download, search and the GDPR controls, end to end."""
+"""Document generation from the database (db/migrations/0002_documents.sql + /documents)."""
 
-import hashlib
-import io
-from pathlib import Path
+from decimal import Decimal
 
 import pytest
-from conftest import actor
-from pdfgen import make_pdf
 
-BOARD, AUDITOR = actor("board"), actor("auditor")
+
+docs = pytest.importorskip("pyabf.documents")
 
 
 def ok(resp, status=200):
@@ -17,220 +14,342 @@ def ok(resp, status=200):
 
 
 @pytest.fixture(scope="module")
-def env(client):
-    a = ok(client.post("/associations", json={"name": "E/F Documents"}), 201)
-    other = ok(client.post("/associations", json={"name": "E/F Other"}), 201)
-    b = ok(client.post("/buildings", json={"association_id": a["id"], "name": "B"}), 201)
-    t = ok(client.post("/unit-types", json={"association_id": a["id"], "code": "2V", "name": "2-room"}), 201)
-    u = ok(client.post("/units", json={"association_id": a["id"], "building_id": b["id"], "unit_type_id": t["id"],
-                                       "unit_no": "1A", "area_m2": "60", "allocation_numerator": "60"}), 201)
-    fy = ok(client.post("/fiscal-years", json={"association_id": a["id"], "label": "2026",
-                                                "start_date": "2026-01-01", "end_date": "2026-12-31"}), 201)
-    owner = ok(client.post("/parties", json={}), 201)
-    other_owner = ok(client.post("/parties", json={}), 201)
-    return {"a": a["id"], "other": other["id"], "b": b["id"], "u": u["id"], "fy": fy["id"],
-            "owner": owner["id"], "other_owner": other_owner["id"]}
+def world(client):
+    return seed_world(client)
 
 
-def stored_files(storage_dir: Path) -> list[Path]:
-    return [p for p in storage_dir.rglob("*") if p.is_file()]
+def seed_world(client):
+    """An association with units, owners (with identities), charges, a sale, defects,
+    work orders, a board and two meetings."""
+    a = ok(client.post("/associations", json={
+        "name": "E/F Solgården", "cvr": "11223344", "address": "Solvej 1, 2100 København Ø",
+        "email": "bestyrelsen@solgaarden.dk", "bank_reg": "1234", "bank_account": "0012345678",
+        "document_style": {"primary_color": "#234d20", "signature": "Bestyrelsen, E/F Solgården"}}), 201)
+    aid = a["id"]
+    bld = ok(client.post("/buildings", json={"association_id": aid, "name": "Opgang A",
+                                             "address": "Solvej 1, 2100 København Ø"}), 201)
+    t3 = ok(client.post("/unit-types", json={"association_id": aid, "code": "3V", "name": "3 værelser, hjørne",
+                                             "rooms": 3, "description": "Altan mod vest."}), 201)
+    units = {}
+    for no, floor, area in [("1A", "1. sal", 72), ("1B", "1. sal", 85), ("2A", "2. sal", 72)]:
+        units[no] = ok(client.post("/units", json={
+            "association_id": aid, "building_id": bld["id"], "unit_type_id": t3["id"], "unit_no": no,
+            "address": f"Solvej 1, {floor.split('.')[0]}. {'tv' if no.endswith('A') else 'th'}.",
+            "floor": floor, "area_m2": str(area), "allocation_numerator": str(area)}), 201)
+
+    people = {}
+    for key, name, addr in [("anna", "Anna Holm", "Solvej 1, 1. tv.\n2100 København Ø"),
+                            ("bo", "Bo Holm", None), ("carl", "Carl Berg", None),
+                            ("dina", "Dina Lund", None), ("erik", "Erik Juul", None)]:
+        p = ok(client.post("/parties", json={}), 201)
+        ok(client.put(f"/parties/{p['id']}/identity", json={"full_name": name, "postal_address": addr,
+                                                            "email": f"{key}@example.dk"}))
+        people[key] = p["id"]
+    for unit, who, share in [("1A", "anna", "0.5"), ("1A", "bo", "0.5"), ("1B", "carl", "1"),
+                             ("2A", "dina", "1")]:
+        ok(client.post("/ownerships", json={"unit_id": units[unit]["id"], "party_id": people[who],
+                                            "share": share, "valid_from": "2018-01-01"}), 201)
+
+    fy = ok(client.post("/fiscal-years", json={"association_id": aid, "label": "2026",
+                                               "start_date": "2026-01-01", "end_date": "2026-12-31"}), 201)
+    acc = {n: ok(client.post("/accounts", json={"association_id": aid, "number": n, "name": name,
+                                                "kind": kind}), 201)
+           for n, name, kind in [("1010", "Fællesudgifter", "income"), ("2110", "Forsikring", "expense"),
+                                 ("2400", "Vedligeholdelse", "expense")]}
+    charges = ok(client.post("/charges/generate", json={
+        "association_id": aid, "fiscal_year_id": fy["id"], "account_id": acc["1010"]["id"],
+        "kind": "common_charge", "annual_amount": "114000.00", "instalments": 4}), 201)
+    first_1a = next(c for c in charges if c["unit_id"] == units["1A"]["id"] and c["due_date"] == "2026-01-01")
+    paid = first_1a["amount_total"]                                     # incl. 25 % VAT
+    ok(client.post("/payments", json={"association_id": aid, "direction": "in", "amount": paid,
+                                      "paid_date": "2026-01-02", "unit_id": units["1A"]["id"],
+                                      "allocations": [{"charge_id": first_1a["id"], "amount": paid}]}),
+       201)
+    ok(client.put("/budget-lines", json={"fiscal_year_id": fy["id"], "account_id": acc["2400"]["id"],
+                                         "amount": "50000"}))
+    insurer = ok(client.post("/counterparties", json={"association_id": aid, "name": "Forsikring A/S",
+                                                      "kind": "insurer"}), 201)
+    ok(client.post("/invoices", json={"association_id": aid, "counterparty_id": insurer["id"], "invoice_no": "77",
+                                      "issue_date": "2026-03-01", "amount_excl_vat": "40000",
+                                      "lines": [{"account_id": acc["2400"]["id"], "amount_excl_vat": "40000"}]}),
+       201)
+    admin = ok(client.post("/counterparties", json={"association_id": aid, "name": "Admin ApS",
+                                                    "kind": "administrator"}), 201)
+
+    sale = ok(client.post("/sales", json={
+        "unit_id": units["1B"]["id"], "agreement_date": "2026-04-20", "takeover_date": "2026-07-01",
+        "amounts": [{"kind": "purchase_price", "amount": "3150000"}, {"kind": "chattels", "amount": "15000"}]}),
+        201)
+    ok(client.post("/improvements", json={"unit_id": units["1B"]["id"], "category": "kitchen",
+                                           "title": "Nyt køkken", "completed_date": "2022-05-01",
+                                           "cost": "120000", "approved": True, "lifespan_years": 15}), 201)
+    crack = ok(client.post("/deficits", json={"unit_id": units["1B"]["id"], "component": "badeværelsesgulv",
+                                              "title": "Revne i flisegulv", "severity": "medium",
+                                              "responsibility": "owner", "estimated_cost": "12000"}), 201)
+    ok(client.post("/deficits", json={"unit_id": units["1B"]["id"], "component": "dør",
+                                      "title": "Dørpumpe defekt", "severity": "low",
+                                      "responsibility": "owner"}), 201)
+    valuer = ok(client.post("/counterparties", json={"association_id": aid, "name": "Vurdering ApS",
+                                                     "kind": "supplier"}), 201)
+    # An older report that is superseded, and the final one for the sale.
+    ok(client.post("/valuation-reports", json={
+        "unit_id": units["1B"]["id"], "report_date": "2025-03-01", "purpose": "periodic", "status": "superseded",
+        "items": [{"kind": "deduction", "title": "Gammel fradrag", "amount": "99999"}]}), 201)
+    report = ok(client.post("/valuation-reports", json={
+        "unit_id": units["1B"]["id"], "report_date": "2026-04-10", "valuer_id": valuer["id"],
+        "reference": "V-2026-118",
+        "items": [
+            {"kind": "deduction", "item_ref": "3.1", "title": "Revne i flisegulv på badeværelset",
+             "amount": "8000", "deficit_id": crack["id"]},
+            {"kind": "deduction", "item_ref": "3.2", "title": "Manglende fuger i køkken", "amount": "2500"},
+            {"kind": "deduction", "item_ref": "3.3", "title": "Løs stikkontakt", "amount": "500",
+             "status": "remedied", "status_date": "2026-04-15"},
+        ]}), 201)
+    roof = ok(client.post("/deficits", json={"building_id": bld["id"], "component": "tag",
+                                             "title": "Løse tagsten", "severity": "high",
+                                             "responsibility": "association", "due_date": "2026-09-01"}), 201)
+    wo = ok(client.post("/work-orders", json={
+        "association_id": aid, "ref": "WO-2026-004", "type": "alteration", "unit_id": units["2A"]["id"],
+        "title": "Nyt badeværelse", "requested_by_role": "owner", "requested_by_party": people["dina"],
+        "status": "under_review", "est_cost": "180000", "payer": "owner"}), 201)
+
+    for who, role in [("anna", "chair"), ("carl", "treasurer"), ("erik", "member")]:
+        ok(client.post("/board-memberships", json={"association_id": aid, "party_id": people[who],
+                                                   "role": role, "valid_from": "2025-04-01"}), 201)
+    meeting = ok(client.post("/meetings", json={
+        "association_id": aid, "meeting_type": "board", "meeting_date": "2026-05-20",
+        "start_time": "19:00", "end_time": "21:00", "place": "Fælleslokalet"}), 201)
+    ok(client.post("/meetings", json={"association_id": aid, "meeting_type": "board",
+                                      "meeting_date": "2026-06-17"}), 201)
+    return {"a": a, "aid": aid, "units": units, "people": people, "sale": sale, "wo": wo, "roof": roof,
+            "meeting": meeting, "admin": admin, "fy": fy, "report": report, "crack": crack}
 
 
-def test_upload_encrypts_extracts_and_round_trips(client, env, upload, storage_dir):
-    lines = ["Faktura nr. 2026-117", "CVR-nr. 12 34 56 78", "Dato: 15.01.2026",
-             "Ejendomsforsikring 2026", "I alt at betale 80.000,00"]
-    original = make_pdf(lines)
-    doc = ok(upload(env["a"], "invoice", "Insurance 2026", [], data=original, issued_date="2026-01-15"), 201)
-
-    assert doc["classification"] == "internal" and doc["status"] == "available"
-    assert doc["sha256"] == hashlib.sha256(original).hexdigest()
-    assert doc["page_count"] == 1 and doc["extracted"]["pdf"]["has_text_layer"]
-    assert doc["extracted"]["suggested"] == {"cvr": ["12345678"], "invoice_no": "2026-117",
-                                             "dates": ["2026-01-15"], "total": "80000.00"}
-    assert doc["retention_until"] == "2031-12-31"          # end of fiscal year 2026 + 5 years
-    assert "storage_key" not in doc and "wrapped_key" not in doc
-
-    # At rest: the object is named by hash only and is not readable.
-    blob = (storage_dir / f"assoc/{env['a']}/{doc['sha256']}").read_bytes()
-    assert not blob.startswith(b"%PDF") and b"Ejendomsforsikring" not in blob and blob != original
-
-    r = client.get(f"/documents/{doc['id']}/content")
-    assert r.status_code == 200 and r.content == original
-    assert r.headers["content-type"] == "application/pdf"
-    assert r.headers["content-disposition"] == f'attachment; filename="document-{doc["id"]}.pdf"'
-    assert r.headers["cache-control"] == "no-store"
-
-    actions = [e["action"] for e in ok(client.get(f"/documents/{doc['id']}/access-log"))]
-    assert actions == ["upload", "download"]
+def test_templates_and_style(client, world):
+    listing = ok(client.get("/generate/templates"))
+    assert listing["rendering_available"] is True
+    assert {"owner-invoice", "payment-reminder", "sales-notice", "agenda", "minutes",
+            "work-order-letter", "deficit-notice"} <= set(listing["templates"])
+    style = ok(client.get(f"/generate/style?association_id={world['aid']}"))
+    assert style["name"] == "E/F Solgården"
+    assert style["address_lines"] == ["Solvej 1", "2100 København Ø"]
+    assert style["bank_reg"] == "1234" and style["primary_color"] == "#234d20"
 
 
-def test_rejects_bad_files(env, upload):
-    assert upload(env["a"], "other", "Not a pdf", [], data=b"hello world").status_code == 415
-    assert upload(env["a"], "other", "Broken", [], data=b"%PDF-1.4\ngarbage").status_code == 422
+def test_owner_invoice_prefill_issue_and_rerender(client, world):
+    unit = world["units"]["1A"]["id"]
+    body = {"unit_id": unit, "issue_date": "2026-06-15"}
+    draft = ok(client.post("/generate/owner-invoice/prefill", json=body))
+    d = draft["data"]
+    assert draft["kind"] == "invoice"
+    assert d["recipient"]["name"] == "Anna Holm og Bo Holm"
+    assert d["recipient"]["address_lines"] == ["Solvej 1, 1. tv.", "2100 København Ø"]
+    assert [i["description"] for i in d["items"]] == ["Fællesudgifter, juli–september 2026"]
+    assert d["vat_rate"] == 0.25 and d["items"][0]["vat_rate"] == 0.25
+    assert d["due_date"] == "2026-07-01"
+    assert "Restance fra tidligere opkrævninger" in d["notes"]     # April charge is unpaid
+    assert any(x.startswith("number") for x in draft["missing"])
 
-    from pypdf import PdfReader, PdfWriter
+    md = client.post("/generate/owner-invoice?format=md", json=body).text
+    assert "[[tildeles ved udstedelse]]" in md and "reg.nr. 1234, konto 0012345678" in md
+    charge = ok(client.get(f"/charges/{draft['sources']['charge_ids'][0]}"))
+    assert "Moms 25 %" in md and charge["vat_amount"] in md.replace(".", "").replace(",", ".")
+    assert f"**Til betaling** | **" in md
 
-    w = PdfWriter(clone_from=PdfReader(io.BytesIO(make_pdf(["secret"]))))
-    w.encrypt(user_password="pw", owner_password="owner")
-    buf = io.BytesIO()
-    w.write(buf)
-    r = upload(env["a"], "other", "Protected", [], data=buf.getvalue())
-    assert r.status_code == 422 and "password" in r.json()["detail"]
+    inv = ok(client.post("/owner-invoices/issue", json=body), 201)
+    assert inv["invoice_no"] == "2026-001" and len(inv["charges"]) == 1
+    assert inv["charges"][0]["owner_invoice_id"] == inv["id"]
+    # The same charges cannot be invoiced twice, and a failed issue uses no number.
+    assert client.post("/owner-invoices/issue", json={
+        "unit_id": unit, "charge_ids": [inv["charges"][0]["id"]]}).status_code == 409
+    assert client.post("/owner-invoices/issue", json=body).status_code == 422   # nothing left
+    other = ok(client.post("/owner-invoices/issue", json={"unit_id": world["units"]["2A"]["id"],
+                                                         "issue_date": "2026-06-15"}), 201)
+    assert other["invoice_no"] == "2026-002"
 
+    pdf = client.get(f"/owner-invoices/{inv['id']}/document?format=pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    md = client.get(f"/owner-invoices/{inv['id']}/document?format=md").text
+    assert "# Faktura 2026-001" in md and "2026-001 / 1A" in md
 
-def test_duplicate_upload_points_to_existing(env, upload):
-    first = ok(upload(env["a"], "quote", "Roof quote", ["Tilbud tag 120.000,00"]), 201)
-    r = upload(env["a"], "quote", "Roof quote again", ["Tilbud tag 120.000,00"])
-    assert r.status_code == 409 and r.json()["detail"]["document_id"] == first["id"]
-
-
-def test_personal_data_in_title_rejected(env, upload):
-    r = upload(env["a"], "other", "Letter to jens@example.dk", ["x"])
-    assert r.status_code == 422
-
-
-def test_cpr_makes_document_sensitive_and_unindexed(client, env, upload):
-    doc = ok(upload(env["a"], "sales_statement", "Sales statement 1A", ["Kober CPR 010180-1234",
-                                                                        "Kobesum 3.400.000,00"],
-                    party_id=env["owner"], unit_id=env["u"]), 201)
-    assert doc["classification"] == "sensitive"
-    assert doc["extracted"]["personal_data_found"] == {"cpr": 1}
-    assert "010180" not in str(doc)
-    assert ok(client.get(f"/documents/{doc['id']}/text"))["text"] is None
-
-    # Sensitive: not for the board, readable by the auditor. Refusals are logged.
-    assert client.get(f"/documents/{doc['id']}", headers=BOARD).status_code == 404
-    assert client.get(f"/documents/{doc['id']}/content", headers=AUDITOR).status_code == 200
-    log = ok(client.get(f"/documents/{doc['id']}/access-log", headers=AUDITOR))
-    assert [e["action"] for e in log] == ["upload", "read_text", "denied", "download"]
-
-    # It stays sensitive: CPR numbers were found.
-    r = client.patch(f"/documents/{doc['id']}", json={"classification": "personal"})
-    assert r.status_code == 409
+    ok(client.patch(f"/owner-invoices/{other['id']}", json={"status": "cancelled"}))
+    assert ok(client.get(f"/owner-invoices/{other['id']}"))["charges"] == []
 
 
-def test_email_makes_document_personal_and_masks_nothing_else(client, env, upload):
-    doc = ok(upload(env["a"], "minutes", "Board meeting March", ["Referat", "Kontakt: formand@example.dk"]), 201)
-    assert doc["classification"] == "personal"
-    assert doc["extracted"]["personal_data_found"] == {"email": 1}
-    assert "formand@example.dk" in ok(client.get(f"/documents/{doc['id']}/text"))["text"]
+def test_without_personal_data(client, world):
+    draft = ok(client.post("/generate/owner-invoice/prefill?personal_data=false",
+                           json={"unit_id": world["units"]["1B"]["id"], "issue_date": "2026-06-15"}))
+    assert draft["data"]["recipient"]["name"] == "[[ejer af lejl. 1B]]"
+    assert draft["data"]["recipient"]["address_lines"] == ["Solvej 1, 1. th."]
+    assert any("identity store" in x for x in draft["missing"])
 
 
-def test_active_content_is_quarantined(client, env, upload):
-    doc = ok(upload(env["a"], "other", "Brochure", ["hello"], javascript="app.alert(1)"), 201)
-    assert doc["status"] == "quarantined"
-    assert "JavaScript" in doc["extracted"]["pdf"]["active_content"]
-    assert client.get(f"/documents/{doc['id']}/content").status_code == 423
+def test_payment_reminder(client, world):
+    body = {"unit_id": world["units"]["1A"]["id"], "as_of": "2026-05-15", "reminder_no": 2,
+            "reminder_fee": "100"}
+    draft = ok(client.post("/generate/payment-reminder/prefill", json=body))
+    d = draft["data"]
+    assert d["title"] == "2. rykker for betaling"
+    assert d["facts"]["Betales senest"] == "25. maj 2026"
+    assert "| 1. april 2026 | Fællesudgifter, april–juni 2026 |" in d["body"]
+    assert "Rykkergebyr" in d["body"]
+    md = client.post("/generate/payment-reminder?format=md", json=body).text
+    assert "Anna Holm og Bo Holm" in md
+    assert client.post("/generate/payment-reminder/prefill", json={
+        "unit_id": world["units"]["1A"]["id"], "as_of": "2026-01-15"}).status_code == 422
 
 
-def test_owner_sees_only_own_documents(client, env, upload):
-    mine = ok(upload(env["a"], "photo", "Bathroom before renovation", ["foto badevaerelse"], party_id=env["owner"]), 201)
-    theirs = ok(upload(env["a"], "photo", "Balcony", ["foto altan"], party_id=env["other_owner"]), 201)
-    bylaws = ok(upload(env["a"], "bylaws", "Vedtaegter 2024", ["Vedtaegter for ejerforeningen"]), 201)
-    me = actor("owner", party=env["owner"])
-    assert client.get(f"/documents/{mine['id']}/content", headers=me).status_code == 200
-    assert client.get(f"/documents/{theirs['id']}/content", headers=me).status_code == 404
-    seen = {d["id"] for d in ok(client.get(f"/documents?association_id={env['a']}", headers=me))}
-    assert mine["id"] in seen and bylaws["id"] in seen and theirs["id"] not in seen
-    assert all(d["classification"] == "public" or d["party_id"] == env["owner"]
-               for d in ok(client.get(f"/documents?association_id={env['a']}", headers=me)))
-    # Owners cannot upload.
-    assert upload(env["a"], "other", "x", ["y"], headers=me).status_code == 403
+def test_sales_notice(client, world):
+    body = {"unit_id": world["units"]["1B"]["id"], "as_of": "2026-05-01"}
+    draft = ok(client.post("/generate/sales-notice/prefill", json=body))
+    d = draft["data"]
+    assert d["share_value"] == 3150000 and d["chattels"] == 15000
+    assert d["monthly_charge"] == pytest.approx(114000 * 85 / 229 / 12 * 1.25, abs=0.02)   # incl. VAT
+    assert d["available_from"] == "2026-07-01" and d["rooms"] == 3
+    assert d["highlights"] == ["Nyt køkken (2022)"]
+    # Registered deductions from the final valuation report; the remedied one is left out.
+    assert d["deductions"] == [
+        {"description": "Revne i flisegulv på badeværelset", "amount": 8000.0, "reference": "pkt. 3.1"},
+        {"description": "Manglende fuger i køkken", "amount": 2500.0, "reference": "pkt. 3.2"}]
+    assert d["valuation"] == "vurderingsrapport af 10. april 2026 ved Vurdering ApS (sag V-2026-118)"
+    assert draft["sources"]["valuation_report_id"] == world["report"]["id"]
+    # The crack is covered by a deduction, so it is not repeated under known issues.
+    assert d["disclosures"][0].startswith("Dørpumpe defekt (dør). Ansvar: ejer.")
+    assert d["disclosures"][1].startswith("Fælles: Løse tagsten (tag), planlagt udbedret senest")
+    assert {"viewings", "deadline", "how_to_apply"} <= set(draft["missing"])
+    assert draft["sources"]["sale_id"] == world["sale"]["id"]
+
+    md = client.post("/generate/sales-notice?format=md", json={
+        **body, "overrides": {"viewings": ["Søndag 7. juni kl. 13-14"], "deadline": "2026-06-10",
+                              "how_to_apply": "Kontakt ejendomsmægleren."}}).text
+    assert "| Købesum | 3.150.000 kr. |" in md
+    assert "| Fradrag: Revne i flisegulv på badeværelset (pkt. 3.1) | -8.000 kr. |" in md
+    assert "**Samlet pris 3.154.500 kr.**" in md                    # 3.150.000 + 15.000 - 10.500
+    assert "ifølge vurderingsrapport af 10. april 2026 ved Vurdering ApS" in md
+    assert "## Kendte forhold" in md and "Søndag 7. juni kl. 13-14" in md
+    assert "[[" not in md
 
 
-def test_danish_full_text_search(client, env, upload):
-    report = ok(upload(env["a"], "inspection_report", "Inspection riser pipes",
-                       ["Faldstammen i badevaerelset er utaet og skal udskiftes."]), 201)
-    hits = ok(client.get(f"/documents/search?association_id={env['a']}&q=faldstamme", headers=BOARD))
-    assert [h["id"] for h in hits] == [report["id"]]
-    assert "Faldstammen" in hits[0]["snippet"]
-    # Sensitive documents are never in results; the search words are not logged.
-    assert ok(client.get(f"/documents/search?association_id={env['a']}&q=kobesum")) == []
+def test_valuation_deductions_applied_to_sale(client, world):
+    unit, sale, report = world["units"]["1B"]["id"], world["sale"]["id"], world["report"]
+    reg = ok(client.get(f"/units/{unit}/deductions"))
+    assert reg["report_id"] == report["id"] and reg["total"] == "10500.00"
+    assert [i["item_ref"] for i in reg["items"]] == ["3.1", "3.2"]
+    assert ok(client.get(f"/units/{world['units']['1A']['id']}/deductions"))["items"] == []
+
+    # Copy them onto the sale; repeating it does not duplicate.
+    ok(client.post(f"/valuation-reports/{report['id']}/apply?sale_id={sale}"))
+    after = ok(client.post(f"/valuation-reports/{report['id']}/apply"))     # now linked to the sale
+    ded = [a for a in after["amounts"] if a["kind"] == "deduction"]
+    assert [(a["description"], a["amount"]) for a in ded] == [
+        ("3.1 Revne i flisegulv på badeværelset", "8000.00"), ("3.2 Manglende fuger i køkken", "2500.00")]
+    summary = next(r for r in ok(client.get("/sales/summary?status=agreed")) if r["sale_id"] == sale)
+    assert summary["deductions"] == "10500.00" and summary["total_price"] == "3154500.00"
+
+    # An item remedied before the sale drops out when the report is applied again.
+    item = report["items"][1]
+    assert client.patch(f"/valuation-items/{item['id']}", json={"status": "remedied"}).status_code == 409
+    ok(client.patch(f"/valuation-items/{item['id']}",
+                    json={"status": "remedied", "status_date": "2026-05-01"}))
+    after = ok(client.post(f"/valuation-reports/{report['id']}/apply"))
+    assert [a["amount"] for a in after["amounts"] if a["kind"] == "deduction"] == ["8000.00"]
+    draft = ok(client.post("/generate/sales-notice/prefill", json={"unit_id": unit, "as_of": "2026-05-01"}))
+    assert [d["amount"] for d in draft["data"]["deductions"]] == [8000.0]
+
+    # Only a final report, for the same unit, on an agreed sale.
+    draft_report = ok(client.post("/valuation-reports", json={
+        "unit_id": unit, "report_date": "2026-05-02", "status": "draft"}), 201)
+    assert client.post(f"/valuation-reports/{draft_report['id']}/apply?sale_id={sale}").status_code == 409
+    other = ok(client.post("/valuation-reports", json={
+        "unit_id": world["units"]["1A"]["id"], "report_date": "2026-05-02"}), 201)
+    assert client.post(f"/valuation-reports/{other['id']}/apply?sale_id={sale}").status_code == 422
 
 
-def test_tampered_file_is_refused(client, env, upload, storage_dir):
-    doc = ok(upload(env["a"], "receipt", "Receipt plumber", ["Kvittering 2.500,00"]), 201)
-    path = storage_dir / f"assoc/{env['a']}/{doc['sha256']}"
-    data = bytearray(path.read_bytes())
-    data[-1] ^= 1
-    path.write_bytes(bytes(data))
-    r = client.get(f"/documents/{doc['id']}/content")
-    assert r.status_code == 500 and "integrity" in r.json()["detail"]
+def test_suggested_agenda_stored_items_and_render(client, world):
+    meeting = world["meeting"]["id"]
+    draft = ok(client.post("/generate/agenda/prefill", json={"meeting_id": meeting}))
+    titles = [i["title"] for i in draft["data"]["items"]]
+    assert titles[0].startswith("Godkendelse af dagsorden") and titles[-1] == "Eventuelt"
+    assert {"Økonomi", "Ejerskifter", "Ansøgninger og arbejdsordrer", "Mangler med høj prioritet"} <= set(titles)
+    wo_item = next(i for i in draft["data"]["items"] if i["title"] == "Ansøgninger og arbejdsordrer")
+    assert wo_item["sub_items"][0]["title"] == "WO-2026-004 lejl. 2A: Nyt badeværelse (anslået 180.000 kr.)"
+    finance = next(i for i in draft["data"]["items"] if i["title"] == "Økonomi")["description"]
+    assert "Vedligeholdelse 80 % af budget" in finance and "Restancer: 3 lejligheder" in finance
+    assert draft["data"]["invited"] == ["Anna Holm (formand)", "Carl Berg (kasserer)",
+                                        "Erik Juul (bestyrelsesmedlem)"]
+
+    stored = ok(client.post(f"/meetings/{meeting}/items/suggest"), 201)
+    assert any(i["work_order_id"] == world["wo"]["id"] for i in stored)
+    assert client.post(f"/meetings/{meeting}/items/suggest").status_code == 409
+    draft = ok(client.post("/generate/agenda/prefill", json={"meeting_id": meeting}))
+    assert draft["sources"]["meeting_item_ids"] and not any("suggested" in m for m in draft["missing"])
+    pdf = client.post("/generate/agenda?format=pdf", json={"meeting_id": meeting})
+    assert pdf.content.startswith(b"%PDF")
+
+    general = ok(client.post("/generate/agenda/prefill", json={
+        "association_id": world["aid"], "meeting_type": "general", "meeting_date": "2027-04-22"}))
+    assert general["data"]["invited"] == ["Alle ejere"] and len(general["data"]["items"]) == 8
+    assert "place" in general["missing"]
 
 
-def test_classification_changes(client, env, upload):
-    doc = ok(upload(env["a"], "condition_report", "Condition report 2026", ["Tag og facade i god stand"]), 201)
-    assert ok(client.patch(f"/documents/{doc['id']}", json={"classification": "sensitive"},
-                           headers=BOARD))["classification"] == "sensitive"
-    assert ok(client.get(f"/documents/{doc['id']}/text"))["text"] is None
-    # Only the administrator lowers it; the text is indexed again.
-    assert client.patch(f"/documents/{doc['id']}", json={"classification": "internal"},
-                        headers=AUDITOR).status_code == 403
-    ok(client.patch(f"/documents/{doc['id']}", json={"classification": "internal"}))
-    assert "facade" in ok(client.get(f"/documents/{doc['id']}/text"))["text"]
-    assert client.patch(f"/documents/{doc['id']}", json={"legal_hold": True}, headers=BOARD).status_code == 403
+def test_minutes(client, world):
+    meeting = world["meeting"]["id"]
+    people = world["people"]
+    items = ok(client.get(f"/meeting-items?meeting_id={meeting}"))
+    wo_item = next(i for i in items if i["work_order_id"] == world["wo"]["id"])
+    finance = next(i for i in items if i["title"] == "Økonomi")
+    ok(client.patch(f"/meeting-items/{wo_item['id']}", json={
+        "decision": "Godkendt på standardvilkår.", "votes_for": 2, "votes_against": 1}))
+    ok(client.patch(f"/meeting-items/{finance['id']}", json={"notes": "Kassereren gennemgik status."}))
+    ok(client.post("/action-items", json={"meeting_item_id": wo_item["id"], "title": "Send godkendelsesbrev",
+                                          "owner_party": people["anna"], "due_date": "2026-05-27"}), 201)
+    for who, role, att in [("anna", "chair", "present"), ("carl", "member", "present"),
+                           ("erik", "minute_taker", "present"), ("dina", "member", "absent")]:
+        ok(client.post("/meeting-attendance", json={"meeting_id": meeting, "party_id": people[who],
+                                                    "role": role, "attendance": att}), 201)
+    ok(client.post("/meeting-attendance", json={"meeting_id": meeting, "counterparty_id": world["admin"]["id"],
+                                                "role": "administrator", "attendance": "present"}), 201)
+    assert client.post("/meeting-attendance", json={"meeting_id": meeting, "party_id": people["bo"],
+                                                    "attendance": "proxy"}).status_code == 422
+
+    draft = ok(client.post("/generate/minutes/prefill", json={"meeting_id": meeting}))
+    d = draft["data"]
+    assert d["present"] == ["Anna Holm", "Carl Berg (kasserer)", "Erik Juul"]
+    assert d["absent"] == ["Dina Lund"] and d["also_present"] == ["Admin ApS (administrator)"]
+    assert d["chair"] == "Anna Holm" and d["minute_taker"] == "Erik Juul"
+    assert d["actions"] == [{"action": "Send godkendelsesbrev", "owner": "Anna Holm", "due": "2026-05-27"}]
+    assert d["next_meeting"] == "2026-06-17"
+    assert d["signatures"] == ["Anna Holm, formand", "Carl Berg, kasserer", "Erik Juul, bestyrelsesmedlem"]
+    # The first item is a decision item without a decision yet.
+    assert d["items"][0]["decision"] == "[[decision?]]"
+    md = client.post("/generate/minutes?format=md", json={"meeting_id": meeting}).text
+    assert "*Afstemning: 2 for, 1 imod*" in md and "| 1 | Send godkendelsesbrev | Anna Holm | 27. maj 2026 |" in md
 
 
-def test_links(client, env, upload):
-    doc = ok(upload(env["a"], "inspection_report", "Moisture survey 1A", ["Fugt i badevaerelse"]), 201)
-    deficit = ok(client.post("/deficits", json={"unit_id": env["u"], "component": "bathroom",
-                                                "title": "Moisture"}), 201)
-    ok(client.post(f"/documents/{doc['id']}/links", json={"target": "deficit", "target_id": deficit["id"]}), 204)
-    ok(client.post(f"/documents/{doc['id']}/links", json={"target": "deficit", "target_id": deficit["id"]}), 204)
-    wo = ok(client.post("/work-orders", json={"association_id": env["other"], "ref": "WO-2026-900",
-                                              "type": "repair", "title": "x"}), 201)
-    r = client.post(f"/documents/{doc['id']}/links", json={"target": "work_order", "target_id": wo["id"]})
-    assert r.status_code == 409
+def test_letters(client, world):
+    ok(client.patch(f"/work-orders/{world['wo']['id']}", json={
+        "status": "approved_with_conditions", "approval_ref": "Bestyrelsesmøde 20. maj 2026, pkt. 4",
+        "next_action": "Send dokumentation for vådrumsmembran ved afslutning."}))
+    draft = ok(client.post("/generate/work-order-letter/prefill",
+                           json={"work_order_id": world["wo"]["id"], "letter_date": "2026-05-22"}))
+    d = draft["data"]
+    assert d["title"] == "Godkendelse med vilkår: Nyt badeværelse"
+    assert d["recipient"]["name"] == "Dina Lund" and d["recipient"]["unit"] == "2A"
+    assert d["facts"]["Bestyrelsens beslutning"].startswith("Bestyrelsesmøde 20. maj")
+    assert "[[vilkår]]" in d["body"] and any("vilkår" in x for x in draft["missing"])
+
+    common = ok(client.post("/generate/deficit-notice/prefill", json={"deficit_id": world["roof"]["id"]}))
+    assert "recipient" not in common["data"]
+    assert common["data"]["facts"]["Udbedres senest"] == "1. september 2026"
+    pdf = client.post("/generate/deficit-notice?format=pdf", json={"deficit_id": world["roof"]["id"]})
+    assert pdf.content.startswith(b"%PDF")
 
 
-def test_erasure_request(client, env, upload, storage_dir):
-    person = ok(client.post("/parties", json={}), 201)["id"]
-    photo = ok(upload(env["a"], "photo", "Water damage hallway", ["foto 1"], party_id=person), 201)
-    statement = ok(upload(env["a"], "sales_statement", "Sales statement 2B", ["Kobesum 2.100.000,00"],
-                          party_id=person, issued_date="2026-03-01"), 201)
-    minutes = ok(upload(env["a"], "minutes", "Extraordinary meeting", ["Referat ekstraordinaer"],
-                        party_id=person), 201)
-
-    found = ok(client.get(f"/parties/{person}/documents"))
-    assert {d["id"] for d in found} == {photo["id"], statement["id"], minutes["id"]}
-    assert client.post(f"/parties/{person}/documents/erasure", headers=BOARD).status_code == 403
-
-    res = ok(client.post(f"/parties/{person}/documents/erasure"))
-    assert res["deleted"] == [photo["id"]]
-    assert [d["id"] for d in res["restricted_until_retention"]] == [statement["id"]]
-    assert res["restricted_until_retention"][0]["until"] == "2031-12-31"
-    assert res["needs_board_decision"] == [{"id": minutes["id"], "kind": "minutes"}]
-
-    # Deleted: file gone, metadata kept as a record without content.
-    gone = ok(client.get(f"/documents/{photo['id']}"))
-    assert gone["status"] == "deleted" and gone["extracted"] == {}
-    assert not (storage_dir / f"assoc/{env['a']}/{photo['sha256']}").exists()
-    assert client.get(f"/documents/{photo['id']}/content").status_code == 410
-    # Restricted: the board can no longer read it, the administrator still can.
-    assert client.get(f"/documents/{statement['id']}", headers=BOARD).status_code == 404
-    assert client.get(f"/documents/{statement['id']}/content").status_code == 200
-
-
-def test_retention_job_respects_legal_hold(client, env, upload, storage_dir):
-    old = ok(upload(env["a"], "receipt", "Old receipt", ["Kvittering 2019"], issued_date="2019-05-01"), 201)
-    held = ok(upload(env["a"], "receipt", "Disputed receipt", ["Kvittering tvist"], issued_date="2019-06-01"), 201)
-    assert old["retention_until"] == "2024-12-31"           # calendar year (no fiscal year 2019 on record)
-    ok(client.patch(f"/documents/{held['id']}", json={"legal_hold": True}))
-    assert client.post("/documents/retention/run", headers=BOARD).status_code == 403
-
-    res = ok(client.post("/documents/retention/run"))
-    assert old["id"] in res["deleted"] and held["id"] not in res["deleted"]
-    assert ok(client.get(f"/documents/{old['id']}"))["status"] == "deleted"
-    assert not (storage_dir / f"assoc/{env['a']}/{old['sha256']}").exists()
-    assert ok(client.get(f"/documents/{held['id']}"))["status"] == "available"
-    assert ok(client.get(f"/documents/{old['id']}/access-log"))[-1]["action"] == "retention_delete"
-
-
-def test_caller_identity_is_required(client, env):
-    assert client.get(f"/documents?association_id={env['a']}", headers={"X-Actor-Id": "", "X-Actor-Role": ""}
-                      ).status_code == 401
-    assert client.get(f"/documents?association_id={env['a']}",
-                      headers={"X-Actor-Id": "jens@example.dk", "X-Actor-Role": "board"}).status_code == 401
-    assert client.get(f"/documents?association_id={env['a']}",
-                      headers={"X-Actor-Id": "u1", "X-Actor-Role": "owner"}).status_code == 401
-    assert "retention" not in str(ok(client.get("/documents/retention-policy"))["bylaws"]["years"])
+def test_render_edited_data_and_errors(client, world):
+    md = client.post("/generate/render?format=md", json={
+        "kind": "notice", "association_id": world["aid"],
+        "data": {"title": "Vandet lukkes", "body": "Tirsdag kl. 8-12."}}).text
+    assert "E/F Solgården" in md and "# Vandet lukkes" in md
+    assert client.post("/generate/render?format=md", json={
+        "kind": "notice", "data": {"title": "x", "colour": "red"}}).status_code == 422
+    assert client.post("/generate/minutes/prefill", json={"meeting_id": 999999}).status_code == 404

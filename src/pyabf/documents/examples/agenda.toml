@@ -1,0 +1,48 @@
+kind = "agenda"
+style = "style.toml"
+
+meeting_type = "board"          # board | general | extraordinary | any text
+date = 2026-12-10
+start_time = "19:00"
+end_time = "21:00"
+place = "Fælleslokalet, Eksempelvej 12, kælderen"
+sent_date = 2026-12-03
+invited = ["Anna Holm (formand)", "Peter Lund (kasserer)", "Sofie Berg", "Ali Demir", "Karen Juul"]
+contact = "Afbud til Anna Holm, 20 30 40 50"
+
+[[items]]
+title = "Godkendelse af dagsorden og referat fra sidste møde"
+kind = "decision"
+duration = 5
+
+[[items]]
+title = "Økonomi: status pr. 30. november"
+kind = "orientation"
+presenter = "Peter Lund"
+duration = 20
+description = "Budget mod faktisk forbrug. Varme ligger 12 % over budget."
+attachments = ["Budgetopfølgning november"]
+
+[[items]]
+title = "Vinduesprojekt"
+kind = "decision"
+presenter = "Sofie Berg"
+duration = 40
+description = "Valg af entreprenør ud fra de tre indhentede tilbud."
+
+  [[items.sub_items]]
+  title = "Tilbud A: Vinduesfirmaet ApS"
+  description = "1.950.000 kr. ekskl. moms"
+
+  [[items.sub_items]]
+  title = "Tilbud B: Nordisk Glas A/S"
+  description = "2.120.000 kr. ekskl. moms"
+
+[[items]]
+title = "Ansøgning om badeværelsesrenovering, lejl. 7"
+kind = "decision"
+duration = 15
+
+[[items]]
+title = "Eventuelt"
+duration = 10

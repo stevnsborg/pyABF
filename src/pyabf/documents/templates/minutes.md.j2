@@ -1,0 +1,96 @@
+{% extends "base.md.j2" %}
+{% block body %}
+{% macro vote_line(item) -%}
+*{{ t.vote }}: {{ [
+  (item.votes_for ~ " " ~ t.votes_for) if item.votes_for is not none else "",
+  (item.votes_against ~ " " ~ t.votes_against) if item.votes_against is not none else "",
+  (item.votes_abstain ~ " " ~ t.votes_abstain) if item.votes_abstain is not none else "",
+] | select | join(", ") }}{% if item.majority %} ({{ item.majority }}){% endif %}*
+{%- endmacro %}
+# {{ title }}
+
+<div class="facts" markdown="1">
+
+{{ fact_lines([
+  (t.time, (date | date(weekday=True)) ~ ((", " ~ (start_time | time)) if start_time else "") ~ (("–" ~ (end_time | time)) if end_time else "")),
+  (t.place, place),
+  (t.present, present | join(", ")),
+  (t.absent, absent | join(", ")),
+  (t.also_present, also_present | join(", ")),
+  (t.chair, chair),
+  (t.minute_taker, minute_taker),
+  (t.quorum, quorum),
+]) }}
+
+</div>
+
+{% for item in items %}
+## {{ loop.index }}. {{ item.title }}
+
+{% if item.notes %}
+{{ item.notes }}
+
+{% endif %}
+{% if item.decision %}
+<div class="decision" markdown="1">
+
+**{{ t.decision }}:** {{ item.decision }}
+
+</div>
+
+{% endif %}
+{% if item.has_vote %}
+{{ vote_line(item) }}
+
+{% endif %}
+{% set outer = loop.index %}
+{% for sub in item.sub_items %}
+### {{ outer }}.{{ loop.index }} {{ sub.title }}
+
+{% if sub.notes %}
+{{ sub.notes }}
+
+{% endif %}
+{% if sub.decision %}
+<div class="decision" markdown="1">
+
+**{{ t.decision }}:** {{ sub.decision }}
+
+</div>
+
+{% endif %}
+{% if sub.has_vote %}
+{{ vote_line(sub) }}
+
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% if actions %}
+## {{ t.action_items }}
+
+| # | {{ t.action }} | {{ t.owner }} | {{ t.due }} |
+|--:|---|---|---|
+{% for a in actions %}
+| {{ loop.index }} | {{ a.action | cell }} | {{ a.owner | cell if a.owner else "[[?]]" }} | {{ (a.due | date) if a.due else "[[?]]" }} |
+{% endfor %}
+
+{% endif %}
+{% if next_meeting %}
+## {{ t.next_meeting }}
+
+{{ next_meeting | date(weekday=True) }}
+
+{% endif %}
+{% if signatures %}
+## {{ t.signatures }}
+
+<div class="signatures" markdown="1">
+
+{% for s in signatures %}
+{{ s }}: ______________________________ &nbsp; {{ t.date }}: ____________
+
+{% endfor %}
+</div>
+
+{% endif %}
+{% endblock %}

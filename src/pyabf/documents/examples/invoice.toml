@@ -1,0 +1,32 @@
+kind = "invoice"
+style = "style.toml"            # optional: path to the house style, or a [style] table
+
+number = "2026-014"
+issue_date = 2026-12-04
+payment_days = 14
+vat_rate = 0.25                 # 25 % moms; 0.0 for exempt supplies
+notes = "Spørgsmål til fakturaen sendes til kasserer@eksempelgaarden.dk."
+
+[recipient]
+name = "Jens Hansen"
+address_lines = ["Eksempelvej 12, 2. tv.", "2100 København Ø"]
+unit = "12"
+customer_number = "A-12"
+
+[[items]]
+description = "Ekstra nøgle til hoveddør"
+quantity = 2
+uom = "stk."
+unit_price = 150
+
+[[items]]
+description = "Leje af fælleslokale 14. november 2026"
+quantity = 1
+uom = "dag"
+unit_price = 500
+
+[[items]]
+description = "Rengøring efter leje"
+quantity = 1.5
+uom = "timer"
+unit_price = 300

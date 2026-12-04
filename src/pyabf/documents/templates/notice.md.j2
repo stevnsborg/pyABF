@@ -1,0 +1,39 @@
+{% extends "base.md.j2" %}
+{% block body %}
+{% if recipient %}
+<div class="doc-head" markdown="1">
+<div class="recipient" markdown="1">
+
+{{ ([recipient.name] + recipient.address_lines + ([t.unit ~ " " ~ recipient.unit] if recipient.unit else [])) | join("  \n") }}
+
+</div>
+<div class="meta" markdown="1">
+
+{{ (date or today) | date }}
+
+</div>
+</div>
+
+{% else %}
+<p class="dateline">{{ (date or today) | date }}</p>
+
+{% endif %}
+# {{ title }}
+
+{% if facts %}
+<div class="facts" markdown="1">
+
+{{ fact_lines(facts.items() | list) }}
+
+</div>
+
+{% endif %}
+{{ body }}
+
+{% if attachments %}
+*{{ t.attachments }}: {{ attachments | join(", ") }}*
+
+{% endif %}
+{{ t.regards }}  
+{{ signature }}
+{% endblock %}

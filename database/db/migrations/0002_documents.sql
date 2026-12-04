@@ -1,97 +1,189 @@
--- 0002: encrypted document storage, PDF text search, access log, work-order documents.
--- Upgrades a database created from the first version of db/schema.sql (PR #5).
--- New installs: use db/schema.sql, which already contains this.
+-- 0002_documents.sql - additions for document generation (invoices, notices, agendas, minutes).
 --
--- The old oa.document only pointed at files stored elsewhere, unencrypted. Those rows cannot
--- be carried over safely, so the migration stops if any exist: re-upload those files through
--- POST /documents/upload first, or delete them, then run it again.
+-- Additive only: new columns with defaults, new tables, one widened CHECK. Nothing existing is
+-- renamed or dropped, so the API and data from 0001 (db/schema.sql) keep working.
+-- Apply after schema.sql:   psql $URL -f db/schema.sql -f db/migrations/0002_documents.sql -f db/roles.sql
+--
+-- What each part is for
+--   1. association: sender details for letterheads and the bank account owners pay into.
+--   2. number_series + oa.next_number(): gap-free invoice numbers (bogføringsloven).
+--   3. owner_invoice: invoices/opkrævninger the association sends to owners; charges point to the
+--      invoice they were billed on. (oa.invoice stays what it is: incoming purchase invoices.)
+--   4. board_membership, meeting, meeting_item, meeting_attendance, action_item: agendas, minutes,
+--      decisions and follow-ups. People appear as party UUIDs only, as in 0001.
+--   5. document.kind: generated documents can be registered like scanned ones.
 
-BEGIN;
+-- ---------------------------------------------------------------------------
+-- 1. Sender details
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE oa.association
+    ADD COLUMN IF NOT EXISTS email          text,
+    ADD COLUMN IF NOT EXISTS phone          text,
+    ADD COLUMN IF NOT EXISTS website        text,
+    ADD COLUMN IF NOT EXISTS bank_reg       text CHECK (bank_reg ~ '^[0-9]{4}$'),
+    ADD COLUMN IF NOT EXISTS bank_account   text CHECK (bank_account ~ '^[0-9]{1,10}$'),
+    ADD COLUMN IF NOT EXISTS vat_registered boolean  NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS payment_days   smallint NOT NULL DEFAULT 14 CHECK (payment_days BETWEEN 0 AND 90),
+    -- Design overrides for pyabf.documents.HouseStyle (colours, logo, language, signature,
+    -- footer_text, labels ...). Keys are validated by the renderer.
+    ADD COLUMN IF NOT EXISTS document_style jsonb    NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(document_style) = 'object');
+
+-- ---------------------------------------------------------------------------
+-- 2. Gap-free number series
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS oa.number_series (
+    association_id bigint   NOT NULL REFERENCES oa.association ON DELETE CASCADE,
+    series         text     NOT NULL,                                -- 'owner_invoice'
+    year           smallint NOT NULL,
+    last_value     integer  NOT NULL DEFAULT 0 CHECK (last_value >= 0),
+    PRIMARY KEY (association_id, series, year)
+);
+
+-- Next number as '<year>-<nnn>'. The row stays locked until the transaction ends, and a rollback
+-- also rolls back the increment, so numbers are never skipped or handed out twice.
+CREATE OR REPLACE FUNCTION oa.next_number(p_association bigint, p_series text, p_year int)
+RETURNS text LANGUAGE sql AS $$
+    INSERT INTO oa.number_series AS n (association_id, series, year, last_value)
+    VALUES (p_association, p_series, p_year, 1)
+    ON CONFLICT (association_id, series, year) DO UPDATE SET last_value = n.last_value + 1
+    RETURNING p_year::text || '-' || lpad(n.last_value::text, 3, '0');
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 3. Invoices to owners
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS oa.owner_invoice (
+    id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    association_id bigint      NOT NULL REFERENCES oa.association ON DELETE CASCADE,
+    unit_id        bigint      NOT NULL REFERENCES oa.unit,
+    invoice_no     text        NOT NULL,
+    issue_date     date        NOT NULL,
+    due_date       date        NOT NULL CHECK (due_date >= issue_date),
+    status         text        NOT NULL DEFAULT 'issued' CHECK (status IN ('issued','cancelled')),
+    document_id    bigint      REFERENCES oa.document,                -- the PDF that was sent
+    notes          text,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (association_id, invoice_no)
+);
+CREATE INDEX IF NOT EXISTS owner_invoice_unit_idx ON oa.owner_invoice (unit_id);
+
+-- Which invoice a charge was billed on. Paid / open is still derived from payment_allocation.
+ALTER TABLE oa.charge
+    ADD COLUMN IF NOT EXISTS owner_invoice_id bigint REFERENCES oa.owner_invoice ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS charge_owner_invoice_idx ON oa.charge (owner_invoice_id);
+
+-- ---------------------------------------------------------------------------
+-- 4. Board, meetings, agenda items, decisions, attendance, action items
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS oa.board_membership (
+    id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    association_id bigint NOT NULL REFERENCES oa.association ON DELETE CASCADE,
+    party_id       uuid   NOT NULL REFERENCES oa.party,
+    role           text   NOT NULL CHECK (role IN ('chair','vice_chair','treasurer','secretary','member','alternate')),
+    valid_from     date   NOT NULL,
+    valid_to       date   CHECK (valid_to IS NULL OR valid_to > valid_from),           -- exclusive
+    EXCLUDE USING gist (association_id WITH =, party_id WITH =,
+                        daterange(valid_from, valid_to, '[)') WITH &&)
+);
+
+CREATE TABLE IF NOT EXISTS oa.meeting (
+    id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    association_id        bigint      NOT NULL REFERENCES oa.association ON DELETE CASCADE,
+    meeting_type          text        NOT NULL DEFAULT 'board'
+                          CHECK (meeting_type IN ('board','general','extraordinary','committee','other')),
+    title                 text,                                       -- overrides the default heading
+    meeting_date          date        NOT NULL,
+    start_time            time,
+    end_time              time        CHECK (end_time IS NULL OR start_time IS NULL OR end_time > start_time),
+    place                 text,
+    status                text        NOT NULL DEFAULT 'planned'
+                          CHECK (status IN ('planned','notice_sent','held','minutes_approved','cancelled')),
+    notice_sent_date      date,
+    intro                 text,                                       -- formal notice text above the agenda
+    contact               text,                                       -- apologies / questions to (role, not a name)
+    quorum                text,                                       -- quorum statement in the minutes
+    minutes_approved_date date,
+    created_at            timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS meeting_assoc_date_idx ON oa.meeting (association_id, meeting_date);
+
+-- Agenda item and, after the meeting, what happened under it. parent_id gives sub-items (5.1, 5.2).
+CREATE TABLE IF NOT EXISTS oa.meeting_item (
+    id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    meeting_id       bigint   NOT NULL REFERENCES oa.meeting ON DELETE CASCADE,
+    parent_id        bigint   REFERENCES oa.meeting_item ON DELETE CASCADE,
+    position         smallint NOT NULL CHECK (position > 0),
+    title            text     NOT NULL,
+    description      text,
+    kind             text     CHECK (kind IN ('decision','orientation','discussion')),
+    presenter_party  uuid     REFERENCES oa.party,
+    duration_minutes smallint CHECK (duration_minutes > 0),
+    work_order_id    bigint   REFERENCES oa.work_order,               -- what the item is about, if anything
+    deficit_id       bigint   REFERENCES oa.deficit,
+    sale_id          bigint   REFERENCES oa.sale,
+    -- minutes
+    notes            text,
+    decision         text,
+    votes_for        integer  CHECK (votes_for >= 0),
+    votes_against    integer  CHECK (votes_against >= 0),
+    votes_abstain    integer  CHECK (votes_abstain >= 0),
+    majority         text,
+    UNIQUE NULLS NOT DISTINCT (meeting_id, parent_id, position)
+);
+
+-- Who was invited / present. A party (owner, board member) or a business (administrator, auditor).
+CREATE TABLE IF NOT EXISTS oa.meeting_attendance (
+    id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    meeting_id         bigint NOT NULL REFERENCES oa.meeting ON DELETE CASCADE,
+    party_id           uuid   REFERENCES oa.party,
+    counterparty_id    bigint REFERENCES oa.counterparty,
+    role               text   NOT NULL DEFAULT 'member'
+                       CHECK (role IN ('member','chair','minute_taker','owner','administrator','auditor','guest')),
+    attendance         text   NOT NULL DEFAULT 'invited'
+                       CHECK (attendance IN ('invited','present','absent','proxy')),
+    proxy_holder_party uuid   REFERENCES oa.party,                    -- who held the proxy (general meetings)
+    represents_unit_id bigint REFERENCES oa.unit,
+    CHECK (num_nonnulls(party_id, counterparty_id) = 1),
+    CHECK ((attendance = 'proxy') = (proxy_holder_party IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS meeting_attendance_party_uq
+    ON oa.meeting_attendance (meeting_id, party_id) WHERE party_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS oa.action_item (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    meeting_item_id bigint NOT NULL REFERENCES oa.meeting_item ON DELETE CASCADE,
+    title           text   NOT NULL,
+    owner_party     uuid   REFERENCES oa.party,
+    due_date        date,
+    status          text   NOT NULL DEFAULT 'open' CHECK (status IN ('open','done','cancelled')),
+    done_date       date,
+    work_order_id   bigint REFERENCES oa.work_order,
+    CHECK ((status = 'done') = (done_date IS NOT NULL))
+);
+
+-- ---------------------------------------------------------------------------
+-- 5. Generated documents can be registered in oa.document
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE oa.document DROP CONSTRAINT IF EXISTS document_kind_check;
+ALTER TABLE oa.document ADD CONSTRAINT document_kind_check CHECK (kind IN (
+    'invoice','receipt','credit_note','quote','statement','inspection_report','condition_report',
+    'contract','photo','other',
+    'owner_invoice','payment_reminder','sales_notice','agenda','minutes','letter','notice'));
+
+-- ---------------------------------------------------------------------------
+-- Grants (when db/roles.sql has already been run)
+-- ---------------------------------------------------------------------------
 
 DO $$ BEGIN
-    IF EXISTS (SELECT 1 FROM oa.document) THEN
-        RAISE EXCEPTION 'oa.document has % rows; re-upload them through the API before migrating',
-            (SELECT count(*) FROM oa.document);
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'oa_app') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA oa TO oa_app;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA oa TO oa_app;
+        GRANT EXECUTE ON FUNCTION oa.next_number(bigint, text, int) TO oa_app;
     END IF;
 END $$;
-
-DROP TABLE oa.document CASCADE;   -- also drops the foreign keys that point at it (re-added below)
-
--- Documents: invoices, receipts, sales statements, valuations, reports, photos.
--- The API encrypts each file with its own key (AES-256-GCM) before it reaches the
--- S3-compatible object store, under a key that carries no names: assoc/<id>/<sha256>.
--- This row holds the metadata, the encrypted data key, and the text used for search.
-CREATE TABLE oa.document (
-    id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    association_id       bigint      NOT NULL REFERENCES oa.association ON DELETE CASCADE,
-    kind                 text        NOT NULL CHECK (kind IN ('invoice','receipt','credit_note','quote',
-                         'statement','sales_statement','valuation','inspection_report','condition_report',
-                         'energy_label','contract','insurance_policy','minutes','bylaws','photo','other')),
-    title                text        NOT NULL,                     -- shown in lists: no names of people
-    status               text        NOT NULL DEFAULT 'available'
-                         CHECK (status IN ('available','quarantined','deleted')),
-    classification       text        NOT NULL DEFAULT 'internal'
-                         CHECK (classification IN ('public','internal','personal','sensitive')),
-    party_id             uuid        REFERENCES oa.party,          -- the person the document concerns
-    unit_id              bigint      REFERENCES oa.unit,
-    fiscal_year_id       bigint      REFERENCES oa.fiscal_year,
-    issued_date          date,
-    mime_type            text        NOT NULL DEFAULT 'application/pdf',
-    size_bytes           bigint      CHECK (size_bytes >= 0),
-    page_count           integer     CHECK (page_count >= 0),
-    sha256               char(64)    NOT NULL,                     -- of the original file: proves it is unchanged
-    storage_key          text,                                     -- NULL once the file is deleted
-    key_id               text,                                     -- which master key wraps the data key
-    wrapped_key          bytea,                                    -- the document's data key, encrypted
-    extracted            jsonb       NOT NULL DEFAULT '{}',        -- PDF facts and suggested fields
-    content_text         text,                                     -- extracted text, CPR numbers masked
-    search               tsvector    GENERATED ALWAYS AS (
-                         to_tsvector('danish', coalesce(title, '') || ' ' || coalesce(content_text, ''))) STORED,
-    retention_until      date,                                     -- NULL = no deletion date decided yet
-    legal_hold           boolean     NOT NULL DEFAULT false,       -- dispute or claim: never delete
-    supersedes_id        bigint      REFERENCES oa.document,
-    uploaded_by          text,                                     -- pseudonymous user id
-    uploaded_at          timestamptz NOT NULL DEFAULT now(),
-    erasure_requested_at timestamptz,                              -- GDPR art. 17 request received
-    deleted_at           timestamptz,
-    CHECK ((status = 'deleted') = (deleted_at IS NOT NULL)),
-    CHECK (status = 'deleted' OR (storage_key IS NOT NULL AND key_id IS NOT NULL AND wrapped_key IS NOT NULL)),
-    CHECK (status <> 'deleted' OR (storage_key IS NULL AND wrapped_key IS NULL AND content_text IS NULL
-                                   AND extracted = '{}')),
-    CHECK (classification <> 'sensitive' OR content_text IS NULL)  -- sensitive documents are not indexed
-);
-CREATE UNIQUE INDEX document_live_sha256 ON oa.document (association_id, sha256) WHERE status <> 'deleted';
-CREATE INDEX document_search_idx    ON oa.document USING gin (search);
-CREATE INDEX document_extracted_idx ON oa.document USING gin (extracted jsonb_path_ops);
-CREATE INDEX document_party_idx     ON oa.document (party_id) WHERE party_id IS NOT NULL;
-CREATE INDEX document_retention_idx ON oa.document (retention_until) WHERE status <> 'deleted';
-
--- Who did what with which document (GDPR art. 5(2) accountability, art. 32 security).
--- Holds pseudonymous user ids only. Pruned after ACCESS_LOG_RETENTION_DAYS.
-CREATE TABLE oa.document_access_log (
-    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    document_id bigint      REFERENCES oa.document ON DELETE CASCADE,  -- NULL for actions on a party
-    party_id    uuid        REFERENCES oa.party,
-    at          timestamptz NOT NULL DEFAULT now(),
-    actor       text        NOT NULL,
-    role        text        NOT NULL,
-    action      text        NOT NULL CHECK (action IN ('upload','download','read_text','search','update','link',
-                'denied','erasure','retention_delete','access_request')),
-    detail      jsonb       NOT NULL DEFAULT '{}'
-);
-CREATE INDEX document_access_log_doc_idx ON oa.document_access_log (document_id, at);
-CREATE INDEX document_access_log_at_idx  ON oa.document_access_log (at);
-
-ALTER TABLE oa.invoice ADD FOREIGN KEY (document_id) REFERENCES oa.document;
-ALTER TABLE oa.payment ADD FOREIGN KEY (receipt_document_id) REFERENCES oa.document;
-ALTER TABLE oa.improvement_document ADD FOREIGN KEY (document_id) REFERENCES oa.document ON DELETE CASCADE;
-ALTER TABLE oa.deficit_document     ADD FOREIGN KEY (document_id) REFERENCES oa.document ON DELETE CASCADE;
-ALTER TABLE oa.sale_document        ADD FOREIGN KEY (document_id) REFERENCES oa.document ON DELETE CASCADE;
-
-CREATE TABLE oa.work_order_document (
-    work_order_id bigint NOT NULL REFERENCES oa.work_order ON DELETE CASCADE,
-    document_id   bigint NOT NULL REFERENCES oa.document ON DELETE CASCADE,
-    PRIMARY KEY (work_order_id, document_id)
-);
-
-COMMIT;

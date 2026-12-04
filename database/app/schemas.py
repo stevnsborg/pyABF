@@ -1,7 +1,7 @@
 """Pydantic request/response models. Literal types mirror the CHECK constraints in db/schema.sql."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional
 
@@ -11,6 +11,14 @@ Money = Annotated[Decimal, Field(max_digits=14, decimal_places=2)]
 PositiveMoney = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
 Share = Annotated[Decimal, Field(gt=0, le=1, max_digits=5, decimal_places=4)]
 Payer = Literal["owner", "association", "insurance", "shared"]
+VatRate = Annotated[Decimal, Field(ge=0, lt=1, max_digits=5, decimal_places=4)]
+VAT_CENT = Decimal("0.01")
+
+
+def vat_of(amount: Decimal, rate: Decimal) -> Decimal:
+    """VAT on an amount, rounded to øre half away from zero (as round() in PostgreSQL)."""
+    from decimal import ROUND_HALF_UP
+    return (amount * rate).quantize(VAT_CENT, rounding=ROUND_HALF_UP)
 
 
 class _Base(BaseModel):
@@ -30,8 +38,20 @@ def partial(model: type[BaseModel], name: str) -> type[BaseModel]:
 class AssociationIn(_Base):
     name: str
     cvr: str | None = None
-    address: str | None = None
+    address: str | None = Field(None, description="Postal address; one line per row or comma-separated")
     fiscal_year_start_month: int = Field(1, ge=1, le=12)
+    # 0002_documents: sender details for letterheads and owner invoices
+    email: str | None = None
+    phone: str | None = None
+    website: str | None = None
+    bank_reg: str | None = Field(None, pattern=r"^[0-9]{4}$")
+    bank_account: str | None = Field(None, pattern=r"^[0-9]{1,10}$")
+    vat_registered: bool = False
+    payment_days: int = Field(14, ge=0, le=90)
+    document_style: dict[str, Any] = Field(default_factory=dict,
+                                           description="pyabf.documents.HouseStyle overrides")
+    # 0003: VAT rate for new charges and invoices that don't give one
+    default_vat_rate: VatRate = Decimal("0.25")
 
 
 class AssociationOut(AssociationIn):
@@ -123,7 +143,7 @@ class OwnershipOut(OwnershipIn):
 
 # --- Sales --------------------------------------------------------------------------------
 
-SaleAmountKind = Literal["purchase_price", "chattels", "improvements", "arrears_settled",
+SaleAmountKind = Literal["purchase_price", "chattels", "improvements", "deduction", "arrears_settled",
                          "owner_change_fee", "reserve_fund_share", "other"]
 
 
@@ -141,6 +161,7 @@ class SaleAmountIn(_Base):
 
 class SaleAmountOut(SaleAmountIn):
     id: int
+    valuation_item_id: int | None = None
 
 
 class SaleIn(_Base):
@@ -176,6 +197,9 @@ class SaleSummary(_Base):
     chattels: Decimal
     arrears_settled: Decimal
     price_per_m2: Decimal
+    improvements: Decimal
+    deductions: Decimal
+    total_price: Decimal = Field(description="purchase price + chattels + improvements - deductions")
 
 
 # --- Finance --------------------------------------------------------------------------------
@@ -226,9 +250,17 @@ class CounterpartyOut(CounterpartyIn):
     id: int
 
 
-DocumentKind = Literal["invoice", "receipt", "credit_note", "quote", "statement", "sales_statement",
-                       "valuation", "inspection_report", "condition_report", "energy_label", "contract",
-                       "insurance_policy", "minutes", "bylaws", "photo", "other"]
+DocumentKind = Literal[
+    # accounting material (Bookkeeping Act)
+    "invoice", "receipt", "credit_note", "quote", "statement", "owner_invoice", "payment_reminder",
+    # sales and valuation
+    "sales_statement", "sales_notice", "valuation_report",
+    # the building
+    "inspection_report", "condition_report", "energy_label",
+    # agreements and governance
+    "contract", "insurance_policy", "agenda", "minutes", "bylaws",
+    # correspondence and the rest
+    "letter", "notice", "photo", "other"]
 Classification = Literal["public", "internal", "personal", "sensitive"]
 
 
@@ -272,8 +304,26 @@ class DocumentPatch(_Base):
 
 
 class DocumentLinkIn(_Base):
-    target: Literal["invoice", "payment_receipt", "sale", "improvement", "deficit", "work_order"]
+    target: Literal["invoice", "payment_receipt", "sale", "improvement", "deficit", "work_order",
+                    "owner_invoice", "valuation_report"]
     target_id: int
+
+
+class GeneratedDocumentIn(_Base):
+    """A document rendered by the API (see /generate/render), to be archived as PDF."""
+
+    association_id: int
+    render_kind: Literal["invoice", "agenda", "minutes", "sales_notice", "notice"]
+    data: dict[str, Any]
+    style: dict[str, Any] = {}
+    kind: DocumentKind | None = Field(None, description="Document kind; default from render_kind "
+                                      "(invoice -> owner_invoice). Use payment_reminder or letter as fits.")
+    title: str = Field(..., max_length=200, description="Shown in lists: no names of people")
+    classification: Classification | None = None
+    issued_date: date | None = None
+    party_id: uuid.UUID | None = None
+    unit_id: int | None = None
+    fiscal_year_id: int | None = None
 
 
 class DocumentSearchHit(_Base):
@@ -320,11 +370,12 @@ class InvoiceLineIn(_Base):
     unit_id: int | None = None
     description: str | None = None
     amount_excl_vat: Money
-    vat_amount: Money = Decimal(0)
+    vat_amount: Money | None = Field(None, description="Default: the association's VAT rate (25 %)")
 
 
 class InvoiceLineOut(InvoiceLineIn):
     id: int
+    vat_amount: Decimal
 
 
 class InvoiceIn(_Base):
@@ -334,7 +385,8 @@ class InvoiceIn(_Base):
     issue_date: date
     due_date: date | None = None
     amount_excl_vat: Money
-    vat_amount: Money = Decimal(0)
+    vat_amount: Money | None = Field(None, description="Default: the sum of the lines' VAT, "
+                                     "or the association's VAT rate (25 %) of amount_excl_vat")
     status: Literal["received", "approved", "paid", "disputed", "cancelled"] = "received"
     document_id: int | None = None
     work_order_id: int | None = None
@@ -343,16 +395,32 @@ class InvoiceIn(_Base):
 
     @model_validator(mode="after")
     def _lines_balance(self):
+        """Checked here when every VAT amount is given, else after the defaults are filled in."""
+        if self.lines and self.vat_amount is not None and all(l.vat_amount is not None for l in self.lines):
+            self.check_balance()
+        return self
+
+    def fill_vat(self, rate: Decimal) -> None:
+        """Fill in VAT amounts not given, at `rate`, then check that the lines balance."""
+        for line in self.lines:
+            if line.vat_amount is None:
+                line.vat_amount = vat_of(line.amount_excl_vat, rate)
+        if self.vat_amount is None:
+            self.vat_amount = (sum((l.vat_amount for l in self.lines), Decimal(0)) if self.lines
+                               else vat_of(self.amount_excl_vat, rate))
+        self.check_balance()
+
+    def check_balance(self) -> None:
         if self.lines:
             total = sum((l.amount_excl_vat + l.vat_amount for l in self.lines), Decimal(0))
             if total != self.amount_excl_vat + self.vat_amount:
                 raise ValueError(f"invoice lines sum to {total}, header total is "
                                  f"{self.amount_excl_vat + self.vat_amount}")
-        return self
 
 
 class InvoiceOut(InvoiceIn):
     id: int
+    vat_amount: Decimal
     amount_total: Decimal
     lines: list[InvoiceLineOut] = []
 
@@ -366,12 +434,18 @@ class ChargeIn(_Base):
     period_start: date
     period_end: date
     due_date: date
-    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2,
+                                     description="Amount excl. VAT")]
     description: str | None = None
+    vat_rate: VatRate | None = Field(None, description="Default: the association's rate (25 %)")
 
 
 class ChargeOut(ChargeIn):
     id: int
+    vat_rate: Decimal
+    vat_amount: Decimal
+    amount_total: Decimal
+    owner_invoice_id: int | None = None
 
 
 class ChargeGenerate(_Base):
@@ -385,6 +459,8 @@ class ChargeGenerate(_Base):
     instalments: Literal[1, 2, 4, 12] = 12
     due_day: int = Field(1, ge=1, le=28)
     description: str | None = None
+    vat_rate: VatRate | None = Field(None, description="Default: the association's rate (25 %); "
+                                     "annual_amount is excl. VAT")
 
 
 class AllocationIn(_Base):
@@ -510,3 +586,192 @@ class UnitCondition(_Base):
     improvements: int
     improvement_cost: Decimal
     improvement_remaining_value: Decimal
+
+
+# --- Documents: owner invoices, board and meetings (0002_documents) --------------------------
+
+class OwnerInvoiceOut(_Base):
+    id: int
+    association_id: int
+    unit_id: int
+    invoice_no: str
+    issue_date: date
+    due_date: date
+    status: Literal["issued", "cancelled"]
+    document_id: int | None
+    notes: str | None
+    created_at: datetime
+    charges: list[ChargeOut] = []
+
+
+class OwnerInvoicePatch(_Base):
+    status: Literal["issued", "cancelled"] | None = None
+    document_id: int | None = None
+    notes: str | None = None
+
+
+class BoardMembershipIn(_Base):
+    association_id: int
+    party_id: uuid.UUID
+    role: Literal["chair", "vice_chair", "treasurer", "secretary", "member", "alternate"]
+    valid_from: date
+    valid_to: date | None = None
+
+
+class BoardMembershipOut(BoardMembershipIn):
+    id: int
+
+
+MeetingType = Literal["board", "general", "extraordinary", "committee", "other"]
+
+
+class MeetingIn(_Base):
+    association_id: int
+    meeting_type: MeetingType = "board"
+    title: str | None = None
+    meeting_date: date
+    start_time: time | None = None
+    end_time: time | None = None
+    place: str | None = None
+    status: Literal["planned", "notice_sent", "held", "minutes_approved", "cancelled"] = "planned"
+    notice_sent_date: date | None = None
+    intro: str | None = None
+    contact: str | None = None
+    quorum: str | None = None
+    minutes_approved_date: date | None = None
+
+
+class MeetingOut(MeetingIn):
+    id: int
+    created_at: datetime
+
+
+class MeetingItemIn(_Base):
+    meeting_id: int
+    parent_id: int | None = None
+    position: int = Field(gt=0)
+    title: str
+    description: str | None = None
+    kind: Literal["decision", "orientation", "discussion"] | None = None
+    presenter_party: uuid.UUID | None = None
+    duration_minutes: int | None = Field(None, gt=0)
+    work_order_id: int | None = None
+    deficit_id: int | None = None
+    sale_id: int | None = None
+    notes: str | None = None
+    decision: str | None = None
+    votes_for: int | None = Field(None, ge=0)
+    votes_against: int | None = Field(None, ge=0)
+    votes_abstain: int | None = Field(None, ge=0)
+    majority: str | None = None
+
+
+class MeetingItemOut(MeetingItemIn):
+    id: int
+
+
+class MeetingAttendanceIn(_Base):
+    meeting_id: int
+    party_id: uuid.UUID | None = None
+    counterparty_id: int | None = None
+    role: Literal["member", "chair", "minute_taker", "owner", "administrator", "auditor", "guest"] = "member"
+    attendance: Literal["invited", "present", "absent", "proxy"] = "invited"
+    proxy_holder_party: uuid.UUID | None = None
+    represents_unit_id: int | None = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        if (self.party_id is None) == (self.counterparty_id is None):
+            raise ValueError("set exactly one of party_id or counterparty_id")
+        if (self.attendance == "proxy") != (self.proxy_holder_party is not None):
+            raise ValueError("proxy_holder_party is required exactly when attendance is 'proxy'")
+        return self
+
+
+class MeetingAttendanceOut(MeetingAttendanceIn):
+    id: int
+
+
+class ActionItemIn(_Base):
+    meeting_item_id: int
+    title: str
+    owner_party: uuid.UUID | None = None
+    due_date: date | None = None
+    status: Literal["open", "done", "cancelled"] = "open"
+    done_date: date | None = None
+    work_order_id: int | None = None
+
+
+class ActionItemOut(ActionItemIn):
+    id: int
+
+
+# --- Valuation reports (0003) --------------------------------------------------------
+
+ValuationItemKind = Literal["deduction", "improvement", "chattels"]
+
+
+class ValuationItemIn(_Base):
+    kind: ValuationItemKind
+    item_ref: str | None = Field(None, description="Item number in the report, e.g. '3.1'")
+    title: str
+    description: str | None = None
+    amount: PositiveMoney
+    deficit_id: int | None = None
+    improvement_id: int | None = None
+    status: Literal["registered", "remedied", "waived"] = "registered"
+    status_date: date | None = None
+
+    @model_validator(mode="after")
+    def _status_date(self):
+        if self.status != "registered" and self.status_date is None:
+            raise ValueError("status_date is required when an item is remedied or waived")
+        return self
+
+
+class ValuationItemNew(ValuationItemIn):
+    report_id: int
+
+
+class ValuationItemOut(ValuationItemIn):
+    id: int
+    report_id: int
+
+
+class ValuationReportIn(_Base):
+    unit_id: int
+    sale_id: int | None = None
+    report_date: date
+    purpose: Literal["sale", "periodic", "reassessment", "other"] = "sale"
+    status: Literal["draft", "final", "disputed", "superseded"] = "final"
+    valuer_id: int | None = Field(None, description="Counterparty (the valuer's firm)")
+    reference: str | None = None
+    document_id: int | None = None
+    notes: str | None = None
+    items: list[ValuationItemIn] = []
+
+
+class ValuationReportOut(ValuationReportIn):
+    id: int
+    created_at: datetime
+    items: list[ValuationItemOut] = []
+
+
+class UnitDeduction(_Base):
+    unit_id: int
+    report_id: int
+    report_date: date
+    valuation_item_id: int
+    item_ref: str | None
+    title: str
+    description: str | None
+    amount: Decimal
+    deficit_id: int | None
+
+
+class UnitDeductions(_Base):
+    unit_id: int
+    report_id: int | None
+    report_date: date | None
+    total: Decimal
+    items: list[UnitDeduction]

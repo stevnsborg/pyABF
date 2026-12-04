@@ -57,16 +57,55 @@ def test_charges_split_by_allocation_key_and_payments(client, seed):
     mine = [c for c in charges if c["unit_id"] == unit1]
     assert sum(Decimal(c["amount"]) for c in mine) == Decimal("21088.44")  # 100000 * 62/294, rounded
     assert mine[0]["period_start"] == "2026-01-01" and mine[0]["period_end"] == "2026-03-31"
+    # 25 % VAT by default, rounded per charge.
+    assert all(c["vat_rate"] == "0.2500" for c in charges)
+    assert mine[0]["vat_amount"] == "1318.03" and mine[0]["amount_total"] == "6590.14"  # 5272.11 * 1.25
+    owed = sum(Decimal(c["amount_total"]) for c in mine)
 
     # Owner of 1A pays the first quarter.
     ok(client.post("/payments", json={
-        "association_id": a["id"], "direction": "in", "amount": mine[0]["amount"], "paid_date": "2026-01-02",
-        "method": "betalingsservice", "unit_id": unit1,
-        "allocations": [{"charge_id": mine[0]["id"], "amount": mine[0]["amount"]}]}), 201)
+        "association_id": a["id"], "direction": "in", "amount": mine[0]["amount_total"],
+        "paid_date": "2026-01-02", "method": "betalingsservice", "unit_id": unit1,
+        "allocations": [{"charge_id": mine[0]["id"], "amount": mine[0]["amount_total"]}]}), 201)
     bal = ok(client.get(f"/units/{unit1}/balance"))
-    assert Decimal(bal["paid"]) == Decimal(mine[0]["amount"])
-    assert Decimal(bal["outstanding"]) == Decimal("21088.44") - Decimal(mine[0]["amount"])
+    assert Decimal(bal["paid"]) == Decimal(mine[0]["amount_total"])
+    assert Decimal(bal["outstanding"]) == owed - Decimal(mine[0]["amount_total"])
     assert len(ok(client.get(f"/reports/balances?association_id={a['id']}"))) == 4
+
+
+def test_vat_defaults(client, seed):
+    a, acc = seed["a"], seed["acc"]
+    sup = ok(client.post("/counterparties", json={"association_id": a["id"], "name": "VVS ApS"}), 201)
+    # No VAT given: 25 % on each line, header = sum of the lines.
+    inv = ok(client.post("/invoices", json={
+        "association_id": a["id"], "counterparty_id": sup["id"], "invoice_no": "V1",
+        "issue_date": "2026-02-01", "amount_excl_vat": "1000.10",
+        "lines": [{"account_id": acc["2110"]["id"], "amount_excl_vat": "500.05"},
+                  {"account_id": acc["2110"]["id"], "amount_excl_vat": "500.05"}]}), 201)
+    assert [l["vat_amount"] for l in inv["lines"]] == ["125.01", "125.01"]
+    assert inv["vat_amount"] == "250.02" and inv["amount_total"] == "1250.12"
+    status = ok(client.get(f"/reports/open-invoices?association_id={a['id']}"))
+    assert status[0]["lines_balance"] is True
+    head = ok(client.post("/invoices", json={
+        "association_id": a["id"], "counterparty_id": sup["id"], "invoice_no": "V2",
+        "issue_date": "2026-02-01", "amount_excl_vat": "-200"}), 201)            # credit note
+    assert head["vat_amount"] == "-50.00"
+
+    # The association's rate is the default; a charge can set its own.
+    ok(client.patch(f"/associations/{a['id']}", json={"default_vat_rate": "0"}))
+    unit = seed["units"][0]["id"]
+    body = {"unit_id": unit, "fiscal_year_id": seed["fy"]["id"], "account_id": acc["1010"]["id"],
+            "kind": "fee", "period_start": "2026-03-01", "period_end": "2026-03-01", "due_date": "2026-03-10",
+            "amount": "100"}
+    assert ok(client.post("/charges", json=body), 201)["amount_total"] == "100.00"
+    c = ok(client.post("/charges", json={**body, "vat_rate": "0.25"}), 201)
+    assert (c["vat_amount"], c["amount_total"]) == ("25.00", "125.00")
+
+    # Leave the shared seed as it was.
+    ok(client.patch(f"/associations/{a['id']}", json={"default_vat_rate": "0.25"}))
+    for path in (f"/invoices/{inv['id']}", f"/invoices/{head['id']}", f"/charges/{c['id']}"):
+        assert client.delete(path).status_code == 204
+    assert client.delete(f"/charges/{c['id'] - 1}").status_code == 204
 
 
 def test_invoice_with_receipt_and_payment(client, seed, upload):
@@ -83,7 +122,8 @@ def test_invoice_with_receipt_and_payment(client, seed, upload):
     inv = ok(client.post("/invoices", json={
         "association_id": a["id"], "counterparty_id": insurer["id"], "invoice_no": "1001",
         "issue_date": "2026-01-15", "due_date": "2026-02-01", "amount_excl_vat": "80000", "vat_amount": "0",
-        "document_id": doc["id"], "lines": [{"account_id": acc["2110"]["id"], "amount_excl_vat": "80000"}]}), 201)
+        "document_id": doc["id"], "lines": [{"account_id": acc["2110"]["id"], "amount_excl_vat": "80000",
+                                             "vat_amount": "0"}]}), 201)   # insurance: no VAT
     assert inv["amount_total"] == "80000.00"
     assert len(ok(client.get(f"/reports/open-invoices?association_id={a['id']}"))) == 1
 

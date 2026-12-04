@@ -4,13 +4,13 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
 <style>
-/* Layout: header + legend, a pannable schema canvas (tables stacked in five domain columns,
+/* Layout: header + legend, a pannable schema canvas (tables stacked in six domain columns,
    FK lines drawn in SVG underneath), and a detail panel for the selected table. */
 :root {
   --bg: #eef1f4; --surface: #ffffff; --surface-2: #f6f8fa; --fg: #17202b; --muted: #5b6876;
   --line: #d3dae2; --edge: #8a97a6; --focus: #1f5fd1;
   --d-owners: #0d7a72; --d-structure: #3b4fb8; --d-condition: #9a5800; --d-ledger: #8a3f8f;
-  --d-money: #2e7a33; --d-pii: #b3261e;
+  --d-money: #2e7a33; --d-gov: #4a5568; --d-pii: #b3261e;
   --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --cond: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -19,12 +19,12 @@
   --bg: #11161c; --surface: #1a2129; --surface-2: #151b22; --fg: #e4e9ef; --muted: #98a4b2;
   --line: #2e3843; --edge: #6d7a89; --focus: #7aa7ff;
   --d-owners: #4fc3b8; --d-structure: #8c9cf5; --d-condition: #e8ab55; --d-ledger: #d590d9;
-  --d-money: #7fcf84; --d-pii: #f2867e; color-scheme: dark; } }
+  --d-money: #7fcf84; --d-gov: #a7b3c6; --d-pii: #f2867e; color-scheme: dark; } }
 :root[data-theme="dark"] {
   --bg: #11161c; --surface: #1a2129; --surface-2: #151b22; --fg: #e4e9ef; --muted: #98a4b2;
   --line: #2e3843; --edge: #6d7a89; --focus: #7aa7ff;
   --d-owners: #4fc3b8; --d-structure: #8c9cf5; --d-condition: #e8ab55; --d-ledger: #d590d9;
-  --d-money: #7fcf84; --d-pii: #f2867e; color-scheme: dark; }
+  --d-money: #7fcf84; --d-gov: #a7b3c6; --d-pii: #f2867e; color-scheme: dark; }
 
 body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.45; }
 .wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
@@ -166,11 +166,12 @@ aside.panel { background: var(--surface); border: 1px solid var(--line); border-
 const DATA = /*DATA*/;
 
 const DOMAINS = [
-  { id: "owners", label: "Owners & sales", tables: ["party", "party_identity", "ownership", "sale", "sale_party", "sale_amount", "sale_document"] },
+  { id: "owners", label: "Owners & sales", tables: ["party", "party_identity", "ownership", "sale", "sale_party", "sale_amount", "sale_document", "valuation_report", "valuation_item"] },
   { id: "structure", label: "Units & types", tables: ["association", "building", "unit_type", "unit"] },
   { id: "condition", label: "Condition & work", tables: ["work_order", "work_order_document", "unit_improvement", "improvement_document", "deficit", "deficit_document"] },
   { id: "ledger", label: "Documents & ledger", tables: ["document", "document_access_log", "counterparty", "fiscal_year", "account", "budget_line"] },
-  { id: "money", label: "Money in & out", tables: ["invoice", "invoice_line", "charge", "payment", "payment_allocation"] },
+  { id: "money", label: "Money in & out", tables: ["invoice", "invoice_line", "charge", "owner_invoice", "number_series", "payment", "payment_allocation"] },
+  { id: "gov", label: "Board & meetings", tables: ["board_membership", "meeting", "meeting_item", "meeting_attendance", "action_item"] },
 ];
 const DESC = {
   association: "The owners' association (ejerforening). Every other record belongs to one.",
@@ -201,6 +202,15 @@ const DESC = {
   charge: "What a unit owes for a period: common charges, reserve fund, a-conto, extra charges.",
   payment: "One bank line, money in or out, with an optional receipt document.",
   payment_allocation: "Matches a payment to the invoices or charges it settles. Allows part-payments.",
+  owner_invoice: "An invoice the association sends to an owner for one unit's charges, with a gap-free number. document_id is the archived PDF (POST /owner-invoices/{id}/archive).",
+  number_series: "Gap-free numbering per association, series and year (bogføringsloven).",
+  valuation_report: "A valuer's report on a unit (vurderingsrapport), optionally for a sale. document_id is the report's PDF in the encrypted store.",
+  valuation_item: "One item of a valuation report: a deduction (fradrag), improvement or chattels, with its amount and status.",
+  board_membership: "Who is on the board when, and in which role. By pseudonymous party.",
+  meeting: "A board or general meeting: date, place, notice, quorum, minutes approved.",
+  meeting_item: "An agenda item (with sub-items), with notes, decision and votes after the meeting.",
+  meeting_attendance: "Who was invited, present, absent or represented by proxy.",
+  action_item: "A follow-up from a meeting item, with owner, due date and status.",
 };
 const WHY = { // how to read selected relationships
   "ownership.sale_id": "the sale that started this ownership",
@@ -208,6 +218,9 @@ const WHY = { // how to read selected relationships
   "account.parent_id": "account groups",
   "payment.receipt_document_id": "the receipt",
   "invoice.document_id": "the scanned invoice",
+  "owner_invoice.document_id": "the PDF that was sent",
+  "valuation_report.document_id": "the report's PDF",
+  "document.supersedes_id": "the earlier version",
 };
 
 const domainOf = {}; DOMAINS.forEach(d => d.tables.forEach(t => domainOf[t] = d.id));
