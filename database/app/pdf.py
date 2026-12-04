@@ -96,9 +96,19 @@ def mask_cpr(text: str) -> tuple[str, int]:
     return _CPR.sub(repl, text), count
 
 
-def detect_personal_data(text: str) -> tuple[str, dict[str, int]]:
+def _digits(s: str) -> str:
+    return re.sub(r"\D", "", s)[-8:]
+
+
+def detect_personal_data(text: str, own_contacts: tuple[str, ...] = ()) -> tuple[str, dict[str, int]]:
+    """Mask CPR numbers and count e-mail addresses and phone numbers.
+    `own_contacts` are the association's own e-mail and phone (letterhead, footer): not personal data."""
     masked, cpr = mask_cpr(text)
-    found = {"cpr": cpr, "email": len(_EMAIL.findall(masked)), "phone": len(_PHONE.findall(masked))}
+    own_mail = {c.strip().lower() for c in own_contacts if "@" in c}
+    own_phone = {_digits(c) for c in own_contacts if "@" not in c and len(_digits(c)) == 8}
+    emails = [e for e in _EMAIL.findall(masked) if e.lower() not in own_mail]
+    phones = [p for p in _PHONE.finditer(masked) if _digits(p.group(0)) not in own_phone]
+    found = {"cpr": cpr, "email": len(emails), "phone": len(phones)}
     return masked, {k: v for k, v in found.items() if v}
 
 
@@ -149,7 +159,7 @@ def _active_content(data: bytes, reader: PdfReader) -> list[str]:
     return sorted(found)
 
 
-def analyse_pdf(data: bytes, kind: str) -> PdfAnalysis:
+def analyse_pdf(data: bytes, kind: str, own_contacts: tuple[str, ...] = ()) -> PdfAnalysis:
     if not is_pdf(data):
         raise PdfRejected("The file is not a PDF.")
     try:
@@ -175,7 +185,7 @@ def analyse_pdf(data: bytes, kind: str) -> PdfAnalysis:
     except Exception as e:  # pypdf raises several exception types on broken files
         raise PdfRejected(f"The PDF could not be read ({e.__class__.__name__}).") from None
 
-    text, personal = detect_personal_data(raw_text)
+    text, personal = detect_personal_data(raw_text, own_contacts)
     analysis = PdfAnalysis(pages=pages, pdf_version=version, has_text_layer=bool(raw_text.strip()),
                            text=text, active_content=active, personal_data=personal)
     if kind in ("invoice", "receipt", "credit_note"):

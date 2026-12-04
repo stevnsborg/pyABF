@@ -131,8 +131,12 @@ def store_pdf(db: Session, storage: Storage, actor: Actor, data: bytes, *, assoc
     the API generates itself (/generate, /owner-invoices), so both get the same treatment."""
     master_key = _master_key()
     title = _check_title(title)
+    assoc = db.get(m.Association, association_id)
+    if assoc is None:
+        raise HTTPException(404, "Association not found")
+    own = tuple(c for c in (assoc.email, assoc.phone) if c)   # letterhead details are not personal data
     try:
-        pdf = analyse_pdf(data, kind)
+        pdf = analyse_pdf(data, kind, own)
     except PdfRejected as e:
         raise HTTPException(415 if "not a PDF" in str(e) else 422, str(e)) from None
 
@@ -306,7 +310,7 @@ def update_document(document_id: int, body: s.DocumentPatch, actor: Actor = Depe
         doc.content_text = None
     elif doc.content_text is None and doc.extracted.get("pdf", {}).get("has_text_layer"):
         # Lowered from sensitive: index the text again (CPR numbers masked).
-        doc.content_text = analyse_pdf(_decrypt(doc, storage), doc.kind).text or None
+        doc.content_text = analyse_pdf(_decrypt(doc, storage), doc.kind).text or None   # text only
     log(db, actor, "update", doc.id, before=before, after={k: str(v) for k, v in changes.items()})
     db.commit()
     db.refresh(doc)

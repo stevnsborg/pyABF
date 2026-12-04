@@ -56,3 +56,12 @@ def test_s3_storage_with_moto():
         st.delete("assoc/1/abc")
         with pytest.raises(StorageNotFound):
             st.get("assoc/1/abc")
+
+
+def test_own_contact_details_are_not_personal_data():
+    from app.pdf import detect_personal_data
+    text = "E/F Lindely · bestyrelsen@lindely.dk · Tlf. 86 12 34 56\nKontakt: mette@example.dk, tlf. 20 30 40 50"
+    _, found = detect_personal_data(text)
+    assert found == {"email": 2, "phone": 2}
+    _, found = detect_personal_data(text, ("Bestyrelsen@Lindely.dk", "+45 86123456"))
+    assert found == {"email": 1, "phone": 1}

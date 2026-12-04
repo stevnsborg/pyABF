@@ -22,7 +22,8 @@ def ok(resp, status=200):
 def town(client):
     a = ok(client.post("/associations", json={
         "name": "E/F Arkivet", "cvr": "55667788", "address": "Arkivvej 2, 8000 Aarhus C",
-        "bank_reg": "4321", "bank_account": "0087654321"}), 201)
+        "bank_reg": "4321", "bank_account": "0087654321",
+        "email": "bestyrelsen@arkivet.dk", "phone": "86 12 34 56"}), 201)
     aid = a["id"]
     b = ok(client.post("/buildings", json={"association_id": aid, "name": "A"}), 201)
     t = ok(client.post("/unit-types", json={"association_id": aid, "code": "2V", "name": "2 værelser"}), 201)
@@ -89,7 +90,9 @@ def test_archive_generated_notice_and_reminder(client, town):
     notice = ok(client.post("/documents/generated", json={
         "association_id": town["aid"], "render_kind": "notice", "data": data,
         "title": "Varsel vandafbrydelse maj 2026", "issued_date": "2026-05-02"}), 201)
+    # The letterhead carries the association's own e-mail and phone: that is not personal data.
     assert notice["kind"] == "notice" and notice["classification"] == "internal"
+    assert notice["extracted"]["personal_data_found"] == {}
     assert notice["retention_until"] is None                                 # governance record
     hits = ok(client.get(f"/documents/search?association_id={town['aid']}&q=faldstamme"))
     assert notice["id"] in [h["id"] for h in hits]                          # Danish stemming
