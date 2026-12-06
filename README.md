@@ -2,8 +2,11 @@
 
 Tools for computing and modelling the finances of a Danish housing
 cooperative (*andelsboligforening*, ABF): units and share values, mortgage
-loans, budgets vs. actuals, land tax (*grundskyld*) and a DCF property
-valuation (*valuarvurdering*).
+loans, budgets vs. actuals, land tax (*grundskyld*), a DCF property
+valuation (*valuarvurdering*) and the association's bookkeeping: bank
+imports without duplicates, a double-entry ledger, monthly and annual
+reports with the key figures (*nøgleoplysninger*), health signals and the
+Danish rules that apply.
 
 The package is generic. Everything specific to one cooperative (units,
 loans, chart of accounts, valuation assumptions) is passed in by the caller.
@@ -16,6 +19,7 @@ Requires Python 3.12+.
 pip install -e ".[dev]"
 pip install -e ".[plot]"   # optional: matplotlib for pyabf.plotting
 pip install -e ".[docs]"   # optional: documents (Jinja2, Markdown, WeasyPrint for PDF)
+pip install -e ".[excel]"  # optional: read .xlsx bank exports and write Excel reports (openpyxl)
 ```
 
 ## Development
@@ -53,6 +57,7 @@ CI (`.github/workflows/ci.yml`) runs all three on every push. See
 | `pyabf.project` | `ProjectPlan`: a project budget paid monthly over its duration; a share of it is added to the valuation's improvements |
 | `pyabf.financing` | `ProjectFinancing`: pay a project from a loan, a construction credit, liquid assets or a mix, with deposit interest; the credit is refinanced by a loan or paid from the bank at the end |
 | `pyabf.documents` | `Invoice`, `Agenda`, `Minutes`, `SalesNotice`, `Notice`, `HouseStyle`: templated documents in one house style, exported to Markdown, HTML and PDF (needs the `docs` extra) |
+| `pyabf.bookkeeping` | `read_transactions`, `LocalBooks`, `Ledger`, `Categorizer`, `monthly_report`, `annual_report`, `compute_key_figures`, `assess`, `assess_corporate_tax`, `guide`: bookkeeping for the association, from a bank export to the annual report; command line `pyabf-books` |
 | `pyabf.ois` | `OISClient`, `fetch_units`, `fetch_floors`: load a property's BBR units and floors (basements, roof floors) from OIS.dk by BFE number |
 
 All amounts are in DKK. Rates are fractions (`0.02` = 2 %).
@@ -451,6 +456,68 @@ appended to the base stylesheet) or `template_dir`, a folder whose
 that starts with `{% extends "base.md.j2" %}`, rendered with
 `render_template(path, data, style)`.
 
+### Bookkeeping: bank imports, ledger and reports
+
+`pyabf.bookkeeping` keeps the association's books. It reads bank exports
+(`.xlsx`, `.xlsm`, `.csv`) from Danish banks: it finds the header row, reads
+Danish number and date formats, and handles one signed amount column or
+separate columns for money in and out. Each line gets a fingerprint (bank
+account, date, amount, text and its place among identical lines that day, or
+the bank's own id). A line already imported is skipped, so importing the same
+or an overlapping statement twice adds nothing. Two identical payments on
+the same day are both kept. A line with the same amount and a different text
+within 3 days is reported as a *look-alike* for you to check.
+
+>>> from datetime import date
+>>> from decimal import Decimal
+>>> from pyabf.bookkeeping import Transaction, assign_fingerprints, parse_amount, split_duplicates
+>>> parse_amount("-1.234,56")
+Decimal('-1234.56')
+>>> january = assign_fingerprints([Transaction(date(2026, 1, 2), Decimal(4500), "Boligafgift 3.tv")], "5300")
+>>> again = assign_fingerprints([Transaction(date(2026, 1, 2), Decimal(4500), "BOLIGAFGIFT 3.TV"),
+...                              Transaction(date(2026, 2, 2), Decimal(4500), "Boligafgift 3.tv")], "5300")
+>>> check = split_duplicates(again, existing=january)
+>>> len(check.new), len(check.duplicates)
+(1, 1)
+
+Categorisation rules (regular expressions on the text, `rules.csv`) give each
+line an account in a chart of accounts built on the standard layout of an
+andelsboligforening's annual accounts (`DEFAULT_CHART`). The `Ledger` posts
+balanced journal entries (debit positive), splits a mortgage payment into
+interest, contribution and repayment, reverses entries and closes the year.
+Posted entries are never changed, only reversed.
+
+`monthly_report` gives the month and the year to date against the budget,
+with a full-year forecast, the accounts off budget, the largest expenses,
+cash movements and health signals. `annual_report` gives the income
+statement and the balance sheet with budget and prior year, next year's
+budget, the key figures of BEK 1333/2021 (H1 boligafgift per m², K1 andelsværdi,
+M1–M3 maintenance, P friværdi, ...), an estimate of the corporate tax on
+lettings to non-members (SEL § 1, stk. 1, nr. 6), and a compliance checklist
+(bookkeeping act, retention, bank reconciliation). Both are written as
+Markdown, Excel or JSON, in Danish or English.
+
+From the command line, with the books kept as CSV files in a folder:
+
+```bash
+pyabf-books init books/ --year 2026        # chart.csv, rules.csv, budget-2026.csv
+pyabf-books preview kontoudtog.xlsx         # what would be read; saves nothing
+pyabf-books import kontoudtog.xlsx --books books/
+pyabf-books uncategorized --books books/    # lines the rules did not place
+pyabf-books monthly --books books/ --month 2026-03 -o marts.xlsx
+pyabf-books annual --books books/ --year 2026 --share-area 2450 -o aarsrapport-2026.md
+pyabf-books guide month-end                 # how-to guides: start, import, month-end, year-end, tax, ...
+pyabf-books rules                           # the Danish rules that apply, with sources
+```
+
+The same import, ledger and reports are in the database API (`/bank-imports`,
+`/journal-entries`, `/reports/monthly`, `/reports/annual`; see
+[database/README.md](database/README.md#bookkeeping)), where a unique
+constraint on the fingerprint also guards against duplicates.
+
+The reports are the board's working figures. They do not replace the audited
+annual accounts, and the tax estimate does not replace the auditor's.
+
 ### Plots
 
 ```python
@@ -476,7 +543,9 @@ not depend on the `pyabf` package and is not installed with it. See
 Its `/generate` endpoints fill invoices, payment reminders, sales notices, agendas, minutes and letters
 from the database and render them with `pyabf.documents` (see [Documents](database/README.md#documents)).
 Charges and invoices carry 25 % VAT by default, and valuation reports store the deductions (fradrag)
-registered on each unit, which flow into sales.
+registered on each unit, which flow into sales. Its bookkeeping endpoints import bank exports
+without duplicates, post a double-entry ledger and produce the monthly and annual reports with
+`pyabf.bookkeeping`.
 
 ## License
 

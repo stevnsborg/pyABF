@@ -174,6 +174,10 @@ class Account(Base):
     name: Mapped[str]
     kind: Mapped[str]
     parent_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    # 0005_bookkeeping
+    report_group: Mapped[str | None]
+    vat_code: Mapped[str] = mapped_column(server_default="outside")
+    tax_class: Mapped[str] = mapped_column(server_default="common")
 
 
 class BudgetLine(Base):
@@ -525,3 +529,97 @@ class ValuationItem(Base):
     improvement_id: Mapped[int | None] = mapped_column(fk("unit_improvement.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(server_default="registered")
     status_date: Mapped[date | None]
+
+
+# --- 0005_bookkeeping -----------------------------------------------------------------
+
+class BankAccount(Base):
+    __tablename__ = "bank_account"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    name: Mapped[str]
+    reg_no: Mapped[str | None]
+    account_no: Mapped[str | None]
+    ledger_account_id: Mapped[int] = mapped_column(fk("account.id"))
+    active: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+class ImportBatch(Base):
+    __tablename__ = "import_batch"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    bank_account_id: Mapped[int] = mapped_column(fk("bank_account.id"))
+    file_name: Mapped[str]
+    file_sha256: Mapped[str]
+    imported_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    imported_by: Mapped[str | None]
+    rows_read: Mapped[int] = mapped_column(server_default="0")
+    rows_inserted: Mapped[int] = mapped_column(server_default="0")
+    rows_duplicate: Mapped[int] = mapped_column(server_default="0")
+    rows_rejected: Mapped[int] = mapped_column(server_default="0")
+    date_from: Mapped[date | None]
+    date_to: Mapped[date | None]
+
+
+class BankTransaction(Base):
+    __tablename__ = "bank_transaction"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    bank_account_id: Mapped[int] = mapped_column(fk("bank_account.id"))
+    import_batch_id: Mapped[int | None] = mapped_column(fk("import_batch.id"))
+    booking_date: Mapped[date]
+    value_date: Mapped[date | None]
+    amount: Mapped[Decimal] = mapped_column(Money)
+    text: Mapped[str] = mapped_column(server_default="")
+    counterparty: Mapped[str | None]
+    reference: Mapped[str | None]
+    external_id: Mapped[str | None]
+    balance_after: Mapped[Decimal | None] = mapped_column(Money)
+    source_row: Mapped[int | None]
+    fingerprint: Mapped[str]
+    account_id: Mapped[int | None] = mapped_column(fk("account.id"))
+    status: Mapped[str] = mapped_column(server_default="new")
+    journal_entry_id: Mapped[int | None] = mapped_column(fk("journal_entry.id"))
+    payment_id: Mapped[int | None] = mapped_column(fk("payment.id"))
+    notes: Mapped[str | None]
+
+
+class CategorizationRule(Base):
+    __tablename__ = "categorization_rule"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    pattern: Mapped[str]
+    account_id: Mapped[int] = mapped_column(fk("account.id"))
+    direction: Mapped[str | None]
+    min_amount: Mapped[Decimal | None] = mapped_column(Money)
+    max_amount: Mapped[Decimal | None] = mapped_column(Money)
+    priority: Mapped[int] = mapped_column(server_default="100")
+    note: Mapped[str | None]
+    active: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+class JournalEntry(Base):
+    __tablename__ = "journal_entry"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    association_id: Mapped[int] = mapped_column(fk("association.id"))
+    voucher_no: Mapped[str]
+    entry_date: Mapped[date]
+    description: Mapped[str]
+    source: Mapped[str] = mapped_column(server_default="manual")
+    bank_transaction_id: Mapped[int | None] = mapped_column(fk("bank_transaction.id"))
+    reverses_id: Mapped[int | None] = mapped_column(fk("journal_entry.id"))
+    document_id: Mapped[int | None] = mapped_column(fk("document.id"))
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    created_by: Mapped[str | None]
+
+    lines: Mapped[list["JournalLine"]] = relationship(lazy="selectin", order_by="JournalLine.id")
+
+
+class JournalLine(Base):
+    __tablename__ = "journal_line"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    journal_entry_id: Mapped[int] = mapped_column(fk("journal_entry.id"))
+    account_id: Mapped[int] = mapped_column(fk("account.id"))
+    amount: Mapped[Decimal] = mapped_column(Money)
+    unit_id: Mapped[int | None] = mapped_column(fk("unit.id"))
+    description: Mapped[str | None]

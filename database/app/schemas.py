@@ -216,12 +216,22 @@ class FiscalYearOut(FiscalYearIn):
     id: int
 
 
+ReportGroup = Literal[
+    "boligafgift", "leje_bolig", "leje_erhverv", "andre_indtaegter", "ejendomsskatter", "forsikringer", "forbrug",
+    "administration", "drift", "vedligehold_loebende", "vedligehold_genopretning", "gi", "afskrivninger",
+    "renteindtaegter", "finansielle_udgifter", "ejendom", "driftsmidler", "tilgodehavender", "likvider",
+    "prioritetsgaeld", "kortfristet_gaeld", "andelsindskud", "reserver", "overfoert_resultat"]
+
+
 class AccountIn(_Base):
     association_id: int
     number: str
     name: str
     kind: Literal["income", "expense", "asset", "liability", "equity"]
     parent_id: int | None = None
+    report_group: ReportGroup | None = Field(None, description="Line in the annual accounts (pyabf.bookkeeping.GROUPS)")
+    vat_code: Literal["exempt", "standard", "outside"] = "outside"
+    tax_class: Literal["member", "letting", "financial", "common", "none"] = "common"
 
 
 class AccountOut(AccountIn):
@@ -775,3 +785,122 @@ class UnitDeductions(_Base):
     report_date: date | None
     total: Decimal
     items: list[UnitDeduction]
+
+
+# --- Bookkeeping (0005) ---------------------------------------------------------------------
+
+class BankAccountIn(_Base):
+    association_id: int
+    name: str
+    reg_no: str | None = Field(None, pattern=r"^[0-9]{4}$")
+    account_no: str | None = Field(None, pattern=r"^[0-9]{1,10}$")
+    ledger_account_id: int = Field(description="Asset account the bank account is booked on, e.g. 5300")
+    active: bool = True
+
+
+class BankAccountOut(BankAccountIn):
+    id: int
+
+
+class CategorizationRuleIn(_Base):
+    association_id: int
+    pattern: str = Field(description="Regular expression, case-insensitive, on text and counterparty")
+    account_id: int
+    direction: Literal["in", "out"] | None = None
+    min_amount: PositiveMoney | None = None
+    max_amount: PositiveMoney | None = None
+    priority: int = 100
+    note: str | None = None
+    active: bool = True
+
+
+class CategorizationRuleOut(CategorizationRuleIn):
+    id: int
+
+
+class ImportBatchOut(_Base):
+    id: int
+    association_id: int
+    bank_account_id: int
+    file_name: str
+    file_sha256: str
+    imported_at: datetime
+    imported_by: str | None
+    rows_read: int
+    rows_inserted: int
+    rows_duplicate: int
+    rows_rejected: int
+    date_from: date | None
+    date_to: date | None
+
+
+class BankTransactionOut(_Base):
+    id: int
+    association_id: int
+    bank_account_id: int
+    import_batch_id: int | None
+    booking_date: date
+    value_date: date | None
+    amount: Decimal
+    text: str
+    counterparty: str | None
+    reference: str | None
+    balance_after: Decimal | None
+    source_row: int | None
+    fingerprint: str
+    account_id: int | None
+    status: str
+    journal_entry_id: int | None
+    payment_id: int | None
+    notes: str | None
+
+
+class BankTransactionPatch(_Base):
+    account_id: int | None = None
+    status: Literal["new", "categorized", "ignored"] | None = None
+    payment_id: int | None = None
+    notes: str | None = None
+
+
+class JournalLineIn(_Base):
+    account_id: int
+    amount: Money = Field(description="Debit positive, credit negative")
+    unit_id: int | None = None
+    description: str | None = None
+
+
+class JournalLineOut(JournalLineIn):
+    id: int
+
+
+class JournalEntryIn(_Base):
+    association_id: int
+    entry_date: date
+    description: str
+    source: Literal["manual", "opening", "adjustment"] = "manual"
+    document_id: int | None = None
+    lines: list[JournalLineIn] = Field(min_length=2)
+
+
+class JournalEntryOut(_Base):
+    id: int
+    association_id: int
+    voucher_no: str
+    entry_date: date
+    description: str
+    source: str
+    bank_transaction_id: int | None
+    reverses_id: int | None
+    document_id: int | None
+    created_by: str | None
+    lines: list[JournalLineOut]
+
+
+class SplitIn(_Base):
+    lines: list[JournalLineIn] = Field(min_length=1, description="Counter lines; they must sum to minus the "
+                                       "transaction's amount (debit positive)")
+
+
+class ReverseIn(_Base):
+    entry_date: date
+    description: str | None = None

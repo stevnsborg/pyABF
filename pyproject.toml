@@ -33,13 +33,16 @@ Homepage = "https://github.com/stevnsborg/pyABF"
 Issues = "https://github.com/stevnsborg/pyABF/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "coverage>=7.5", "ruff>=0.6", "jinja2>=3.1", "markdown>=3.5", "matplotlib>=3.8"]
+dev = ["pytest>=8", "coverage>=7.5", "ruff>=0.6", "jinja2>=3.1", "markdown>=3.5", "matplotlib>=3.8",
+       "openpyxl>=3.1"]
+excel = ["openpyxl>=3.1"]
 plot = ["matplotlib>=3.8"]
 docs = ["jinja2>=3.1", "markdown>=3.5", "weasyprint>=62"]
 pdf = ["weasyprint>=62"]
 
 [project.scripts]
 pyabf-doc = "pyabf.documents.cli:main"
+pyabf-books = "pyabf.bookkeeping.cli:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "pyabf.__version__"}
