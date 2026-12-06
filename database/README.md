@@ -8,7 +8,7 @@ units and unit types, pseudonymous ownership, sales with their amounts, expendit
 receipts and payments, registered improvements and deficits per unit, and encrypted storage
 of documents (invoices, sales statements, valuations, reports) with Danish full-text search.
 
-- `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views; with the migrations below 37 tables and 6 views.
+- `db/schema.sql` — the database (source of truth). 26 tables (25 in `oa`, 1 in `pii`), 5 reporting views; with the migrations below 43 tables and 8 views.
 - `db/migrations/0002_documents.sql` — additive: sender details, gap-free invoice numbers, invoices to
   owners, board, meetings, agenda items, attendance and action items. See [Documents](#documents).
 - `db/migrations/0003_vat_and_valuation.sql` — additive: 25 % VAT on charges and invoices by default,
@@ -18,6 +18,10 @@ of documents (invoices, sales statements, valuations, reports) with Danish full-
   metadata of files encrypted in S3-compatible object storage, with classification, retention,
   legal hold, erasure state and Danish full-text search; `document_access_log`;
   `work_order_document`. See [6. Documents](#6-document-storage) and [docs/GDPR.md](docs/GDPR.md).
+- `db/migrations/0005_bookkeeping.sql` — additive: double-entry bookkeeping. Bank accounts, import
+  batches and bank transactions with a unique fingerprint (no duplicates), categorisation rules,
+  journal entries and lines that must balance and cannot be changed once posted, report groups on
+  the chart of accounts, and closing of fiscal years. See [Bookkeeping](#bookkeeping).
 - `db/roles.sql` — `oa_app` (the API, no access to personal data) and `oa_pii` (identity store).
 - `app/` — FastAPI + SQLAlchemy 2. Interactive docs at `/docs`.
 - `tests/` — end-to-end tests against a real PostgreSQL; storage and encryption tests without it.
@@ -280,6 +284,51 @@ Further changes worth considering:
 4. **Decision log.** `meeting_item.decision` is the decision. A view `v_decision` over held
    meetings gives the association's decision log (what the workspace keeps in `decisions.md`).
 
+## Bookkeeping
+
+`db/migrations/0005_bookkeeping.sql` and `app/routers/bookkeeping.py` turn the ledger into a
+double-entry bookkeeping system, from the bank export to the annual report. The import, rules and
+reports use `pyabf.bookkeeping` (install with `pip install -e "..[excel]"`); without it these
+endpoints answer 501. Writes need the `board` or `administrator` role.
+
+| Table | What it holds |
+|---|---|
+| `account` (new columns) | `report_group`: where the account goes in the annual accounts (boligafgift, forsikringer, vedligehold_loebende, prioritetsgaeld, ...); `vat_code`, `tax_class` |
+| `bank_account` | A bank account and the ledger (asset) account it is booked on |
+| `import_batch` | One uploaded file: name, SHA-256, rows read, new, duplicates, problems |
+| `bank_transaction` | One bank line; `UNIQUE (bank_account_id, fingerprint)`; status `new` → `categorized` → `posted` (or `ignored`) |
+| `categorization_rule` | Regex on the text, direction, amount range, priority → account |
+| `journal_entry`, `journal_line` | Vouchers `YYYY-NNNN`, debit positive. A deferred constraint trigger checks that each entry balances, has at least two lines and uses the association's own accounts. Posted entries cannot be updated or deleted, only reversed. No entries in a closed fiscal year. |
+| `v_journal_posting`, `v_bank_reconciliation` | Postings for reports; bank lines vs. the ledger per bank account |
+
+**No duplicates.** Each line's fingerprint is a hash of the bank account, date, amount, normalised
+text and its place among identical lines that day, or the bank's own transaction id when the
+export has one. The insert is `ON CONFLICT DO NOTHING`, so the same or an overlapping statement
+can be uploaded any number of times. Two identical payments on the same day are both kept. A new
+line with the same amount and a different text within 3 days is returned as a look-alike to check.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /accounts/default-chart` | Create the standard chart of accounts (or add the missing accounts) |
+| `POST /categorization-rules/default` | Create the standard rules (mortgage lenders, utilities, insurers, ...) |
+| `/bank-accounts`, `/categorization-rules` | Create, list, change, delete |
+| `POST /bank-imports` | Upload `.xlsx`/`.csv` (form: `association_id`, `bank_account_id`, `file`, `sheet`, `dry_run`, `invert_sign`, `auto_categorize`). Returns new lines, duplicates, look-alikes, unreadable rows and balance breaks. |
+| `GET /bank-imports`, `GET /bank-transactions` | Batches; bank lines filtered by status, account, dates |
+| `PATCH /bank-transactions/{id}` | Set the account, a note, or ignore the line |
+| `POST /bank-transactions/categorize` | Apply the rules to lines without an account |
+| `POST /bank-transactions/post`, `POST /bank-transactions/{id}/post` | Post categorised lines; one line with a split (e.g. a mortgage payment into interest, contribution and repayment) |
+| `POST /journal-entries`, `GET /journal-entries[/{id}]`, `POST /journal-entries/{id}/reverse` | Manual entries (accruals, depreciation, opening balances), reversals |
+| `POST /fiscal-years/{id}/close` | Closing entry; refused while bank lines are unposted unless `force=true` |
+| `GET /reports/trial-balance`, `GET /reports/bank-reconciliation` | Balances per account; bank vs. ledger |
+| `GET /reports/monthly?association_id=&year=&month=&format=json\|md\|xlsx` | The month and year to date vs. budget, forecast, flagged accounts, largest expenses, cash, health signals |
+| `GET /reports/annual?fiscal_year_id=&format=json\|md\|xlsx` | Income statement, balance sheet, budget and next year's budget, key figures (BEK 1333/2021), tax on lettings (SEL § 1, stk. 1, nr. 6), compliance checklist, health signals. Areas come from the units and arrears from `v_unit_balance`; override with query parameters. |
+
+Import from the command line into the API:
+
+```bash
+pyabf-books import kontoudtog.xlsx --api http://localhost:8000 --association-id 1 --bank-account-id 1
+```
+
 ## GDPR notes
 
 See [docs/GDPR.md](docs/GDPR.md) for the full description.
@@ -307,9 +356,9 @@ From this folder (`database/`):
 docker compose up -d                       # PostgreSQL 16 on :5432, SeaweedFS S3 on :8333
 psql postgresql://postgres:postgres@localhost:5432/oa -f db/schema.sql \
      -f db/migrations/0002_documents.sql -f db/migrations/0003_vat_and_valuation.sql \
-     -f db/migrations/0004_document_storage.sql -f db/roles.sql
+     -f db/migrations/0004_document_storage.sql -f db/migrations/0005_bookkeeping.sql -f db/roles.sql
 pip install -r requirements.txt
-pip install -e "..[docs]"                  # optional: rendering of /generate documents (pyabf)
+pip install -e "..[docs,excel]"            # optional: /generate documents and bookkeeping (pyabf)
 cp .env.example .env                       # then set DOCUMENT_MASTER_KEY (command inside)
 set -a; . ./.env; set +a
 ACTOR_HEADERS_TRUSTED=1 uvicorn app.main:app --reload   # http://localhost:8000/docs
@@ -337,16 +386,20 @@ TEST_ADMIN_URL=postgresql://postgres:postgres@localhost:5432/postgres pytest dat
 
 ## Assumptions and next steps
 
-Assumptions: one currency (DKK); the association's administrator keeps the official books, so this is
-a sub-ledger for tracking, not a full double-entry system; actual expense is counted by invoice date.
+Assumptions: one currency (DKK); actual expense is counted by invoice date. The bookkeeping tables
+are a full double-entry ledger, but from fiscal years starting on or after 1 January 2026 the
+bookkeeping act requires a registered digital bookkeeping system (unless turnover is under
+300,000 DKK two years running). Until this database is registered, use it as the board's working
+tool and reconcile it with the administrator's registered system.
 
 Next steps worth considering:
 1. **Migrations:** put `schema.sql` under Alembic as revision 0001.
 2. **Authentication:** replace the `X-Actor-*` headers with real login; the role rules for
    documents are already in `app/access.py`. See the open items in `docs/GDPR.md`.
 3. **Audit log:** a trigger-based `audit.change_log` for who changed what.
-4. **Imports:** the administrator's account statement (see `pyabf.budget.load_balance_sheet_csv`),
-   bank CSV for payments, BBR/OIS for units (`pyabf.ois`).
+4. **Imports:** the administrator's account statement (see `pyabf.budget.load_balance_sheet_csv`)
+   and BBR/OIS for units (`pyabf.ois`). Bank exports are imported (see [Bookkeeping](#bookkeeping));
+   matching incoming payments to unit charges is still open.
    Improvements use the same fields as `pyabf.units.Improvement` (cost, year, lifespan, linear
    depreciation), so they can be loaded into a `pyabf` model if needed.
 5. **Shares check:** a constraint trigger that current ownership shares per unit sum to 1.

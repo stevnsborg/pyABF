@@ -2,7 +2,18 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from .routers import condition, document_store, documents, finance, meetings, parties, sales, structure, valuation
+from .routers import (
+    bookkeeping,
+    condition,
+    document_store,
+    documents,
+    finance,
+    meetings,
+    parties,
+    sales,
+    structure,
+    valuation,
+)
 
 app = FastAPI(
     title="Owners' association API",
@@ -11,11 +22,13 @@ app = FastAPI(
                 "per-unit improvements and deficits, valuation reports and deductions, meetings, "
                 "VAT on charges and invoices (25 % by default), and document generation "
                 "(invoices, reminders, sales notices, agendas, minutes, letters), and encrypted document "
-                "storage with PDF handling and GDPR controls. "
+                "storage with PDF handling and GDPR controls, and bookkeeping: bank imports from Excel/CSV without "
+                "duplicates, a double-entry ledger, monthly and annual reports with key figures. "
                 "PostgreSQL schema: db/schema.sql + db/migrations/.",
 )
 
-for module in (structure, parties, sales, finance, condition, valuation, meetings, documents, document_store):
+for module in (structure, parties, sales, finance, bookkeeping, condition, valuation, meetings, documents,
+               document_store):
     for router in module.routers:
         app.include_router(router)
 

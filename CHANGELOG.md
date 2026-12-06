@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.3.0
+
+Bookkeeping for the association: from the bank export to the annual report.
+
+### Added
+
+- `pyabf.bookkeeping`, a new subpackage:
+  - `read_transactions` reads bank exports and transaction sheets (`.xlsx`,
+    `.xlsm`, `.csv`). It finds the header row below any preamble, reads
+    Danish and English column names and number and date formats, takes one
+    signed amount column or separate in/out columns, skips subtotal rows, and
+    lists unreadable rows and breaks in the running balance.
+  - Duplicate-free imports. `assign_fingerprints` and `split_duplicates`
+    give each line a fingerprint (bank account, date, amount, normalised text
+    and its place among identical lines that day, or the bank's id). Lines
+    already imported are skipped; identical payments on one day are both kept;
+    same-amount lines with a different text within 3 days are reported as
+    look-alikes.
+  - `DEFAULT_CHART`: a chart of accounts on the standard layout of an
+    andelsboligforening's annual accounts, with a report group per account.
+  - `Categorizer` and `DEFAULT_RULES`: regex rules from bank text to account.
+  - `Ledger`: balanced journal entries, mortgage payment splits, reversals,
+    opening balances, year-end closing and a trial balance.
+  - `monthly_report`: the month and year to date against the budget, a
+    full-year forecast, accounts off budget, largest expenses, cash and health
+    signals. `annual_report`: income statement, balance sheet, budget and next
+    year's budget, key figures, tax estimate, compliance checklist. Both export
+    to Markdown, Excel and JSON in Danish or English.
+  - `compute_key_figures`: the key figures (nøgleoplysninger) of
+    BEK 1333/2021 that the books can give (F2–F4, H1–H3, J, K1–K3, M1–M3, P, R).
+  - `assess`: health signals (liquidity, result after repayments, budget
+    variance, maintenance per m², reserves, equity, arrears, unhandled bank
+    lines) with advice in Danish and English.
+  - `danish_rules`: the rules that apply, with sources (ABL § 5,
+    BEK 1333/2021, the bookkeeping act and its digital-bookkeeping
+    requirement from 2026, SEL § 1, stk. 1, nr. 6 on lettings, VAT, property
+    taxes), `assess_corporate_tax` and `compliance_checks`.
+  - `guide`: how-to guides (start, import, month-end, year-end, tax, key
+    figures, health, rules).
+  - `LocalBooks`: the books as CSV files in a folder.
+- `pyabf-books`, a command line for all of the above: `init`, `preview`,
+  `import` (into a books folder or the database API), `uncategorized`,
+  `categorize`, `monthly`, `annual`, `guide`, `rules`.
+- `excel` extra (openpyxl).
+- Database: migration `0005_bookkeeping.sql` (bank accounts, import batches,
+  bank transactions with a unique fingerprint, categorisation rules, journal
+  entries that must balance and cannot be changed once posted, closing of
+  fiscal years) and the bookkeeping endpoints in `app/routers/bookkeeping.py`.
+  See `database/README.md#bookkeeping`.
+
 ## 0.2.0
 
 A refactor after a code audit (see [AUDIT.md](AUDIT.md)). The package is
